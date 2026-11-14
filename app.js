@@ -61,6 +61,7 @@ const SIM_AUTO_AVOID_KEY = 'timeless_sim_auto_avoid_cats'; // categorías "siemp
 const AVOIDABLE_EXCEPT_KEY = 'timeless_avoidable_exceptions'; // gastos marcados a mano como necesarios pese a la regla
 const RANGE_GOAL_KEY = 'timeless_range_goal'; // meta puntual de gasto entre dos fechas (puede cruzar de un mes a otro)
 const FREQ_NOTE_KEY = 'timeless_freq_notes'; // notas frecuentes por categoría, para llenar la Nota de un toque
+const RANGE_VIEW_KEY = 'timeless_range_view'; // vista de la barrita del límite con periodos: 'periodo' (por defecto) o 'rango'
 const RANGE_BAR_HIDDEN_KEY = 'timeless_range_bar_hidden'; // barrita del límite por rango oculta en la pantalla principal
 const CONTEXT_LAST_SYNC_KEY = 'timeless_context_last_sync'; // último envío completo del contexto a Sheets (transitorio)
 // En la app PERSONAL se pre-crean los grupos "Timeless" y "Personal".
@@ -272,7 +273,7 @@ document.getElementById('gearBtn').addEventListener('click', ()=>{
 // ---------- Respaldo de datos: exportar / importar ----------
 // Descarga/restaura gastos, categorías personalizadas y preferencias.
 // No incluye la cola de sincronización a Sheets (es solo un estado transitorio).
-const BACKUP_KEYS = [STORAGE_KEY, THEME_KEY, CUSTOM_CAT_KEY, ACCENT_THEME_KEY, CAT_COLOR_KEY, EYEBROW_KEY, BUDGET_KEY, GROUPS_KEY, RECURRING_KEY, GENERAL_BUDGET_KEY, GROUP_BUDGET_KEY, MONTH_BUDGET_KEY, REMINDERS_KEY, CAT_OVERRIDE_KEY, DELETED_BASE_KEY, SHOW_CAT_COMPARE_KEY, CASHBACK_KEY, CASHBACK_EXCLUDE_KEY, AVOIDABLE_KEY, CAT_ORDER_KEY, SIM_AUTO_AVOID_KEY, AVOIDABLE_EXCEPT_KEY, RANGE_GOAL_KEY, FREQ_NOTE_KEY, RANGE_BAR_HIDDEN_KEY];
+const BACKUP_KEYS = [STORAGE_KEY, THEME_KEY, CUSTOM_CAT_KEY, ACCENT_THEME_KEY, CAT_COLOR_KEY, EYEBROW_KEY, BUDGET_KEY, GROUPS_KEY, RECURRING_KEY, GENERAL_BUDGET_KEY, GROUP_BUDGET_KEY, MONTH_BUDGET_KEY, REMINDERS_KEY, CAT_OVERRIDE_KEY, DELETED_BASE_KEY, SHOW_CAT_COMPARE_KEY, CASHBACK_KEY, CASHBACK_EXCLUDE_KEY, AVOIDABLE_KEY, CAT_ORDER_KEY, SIM_AUTO_AVOID_KEY, AVOIDABLE_EXCEPT_KEY, RANGE_GOAL_KEY, FREQ_NOTE_KEY, RANGE_BAR_HIDDEN_KEY, RANGE_VIEW_KEY];
 
 function exportBackup(){
   const data = {};
@@ -3021,9 +3022,11 @@ document.getElementById('mtBudgetClear').addEventListener('click', ()=>{
    siempre llega hasta el final del rango y su monto es lo que falta para el total
    (amount menos la suma de los demás), así el reparto nunca descuadra. Cada
    periodo empieza el día siguiente al fin del anterior (el primero, en `from`).
-   `carry` (por defecto sí) = lo que sobra de un periodo YA CERRADO se suma al
-   siguiente, y si te pasaste, se le resta. */
-let rangeGoal = null; // {from, to, amount, excluded:[ids], group:id|null, cats:[catIds], blocks:[{to,amount}], carry:bool} | null
+   `carrySobra` y `carryExceso` (por defecto sí los dos, y se apagan por separado):
+   lo que sobra de un periodo YA CERRADO se suma al siguiente, y lo que te pasaste
+   se le resta. (Antes había un solo `carry` que controlaba ambos; al cargar se
+   migra a los dos con el mismo valor.) */
+let rangeGoal = null; // {from, to, amount, excluded:[ids], group:id|null, cats:[catIds], blocks:[{to,amount}], carrySobra:bool, carryExceso:bool} | null
 // La barrita del límite en la pantalla principal se puede ocultar (con el ojo de
 // la propia barrita o desde ⚙️ Ajustes) para que no ocupe espacio. Oculta, queda
 // solo una línea chiquita con el ojo tachado para volver a prenderla.
@@ -3055,13 +3058,20 @@ let rgDraftExcluded = new Set(); // borrador de ids excluidos mientras se edita 
 let rgDraftGroup = null;         // grupo elegido en la página (borrador)
 let rgDraftCats = new Set();     // categorías elegidas en la página (vacío = todas)
 let rgDraftBlocks = [];          // periodos cortos [{to:'YYYY-MM-DD', amount}] (todos menos el último)
-let rgDraftCarry = true;         // ¿lo que sobra de un periodo pasa al siguiente?
+let rgDraftCarrySobra = true;    // ¿lo que SOBRA de un periodo pasa al siguiente?
+let rgDraftCarryExceso = true;   // ¿lo que te PASAS en un periodo se le resta al siguiente?
 function loadRangeGoal(){
   try{ rangeGoal = JSON.parse(localStorage.getItem(RANGE_GOAL_KEY)) || null; }
   catch(e){ rangeGoal = null; }
   if(rangeGoal && !Array.isArray(rangeGoal.excluded)) rangeGoal.excluded = [];
   if(rangeGoal && !Array.isArray(rangeGoal.cats)) rangeGoal.cats = [];
   if(rangeGoal && !Array.isArray(rangeGoal.blocks)) rangeGoal.blocks = [];
+  if(rangeGoal){
+    // Migración: el `carry` único de antes pasa a los dos interruptores nuevos.
+    if(rangeGoal.carrySobra === undefined) rangeGoal.carrySobra = rangeGoal.carry !== false;
+    if(rangeGoal.carryExceso === undefined) rangeGoal.carryExceso = rangeGoal.carry !== false;
+    delete rangeGoal.carry;
+  }
 }
 function saveRangeGoal(){
   try{
@@ -3240,28 +3250,49 @@ function renderRangeGoalBars(){
       const diasQuedan = diasHastaFin(rangeGoal.to);
       let izq;
       const periodoAct = rgPeriods(rangeGoal).find(p=> p.estado === 'en curso') || null;
-      if(rgMirrorShowRemaining && periodoAct){
-        // Con periodos cortos lo que importa ahora es el tramo en el que estás.
-        const ant = Math.abs(periodoAct.arrastre) > 0.005
-          ? ' (' + (periodoAct.arrastre > 0 ? '+' : '−') + 'S/ ' + fmt(Math.abs(periodoAct.arrastre)) + ' del anterior)' : '';
+      // Con periodos cortos, de entrada la pantalla principal muestra SOLO el
+      // periodo en el que estás (hoy es 17 → "16 al 20"); el botón ⇄ cambia a ver
+      // el rango completo. Cuánto sobró o te pasaste en cada periodo está en ✎.
+      const verPeriodo = !!periodoAct && rgMirrorView === 'periodo';
+      const dia2 = s => new Date(s + 'T12:00:00').toLocaleDateString('es-PE', {day:'2-digit', month:'short'});
+      let pctMostrado = pct, estadoMostrado = state, statusMostrado = statusTxt;
+      let antTxt = '';
+      if(verPeriodo){
+        const pasado = periodoAct.gastado > periodoAct.permitido;
+        pctMostrado = periodoAct.permitido > 0 ? Math.min(periodoAct.gastado / periodoAct.permitido * 100, 100)
+          : (periodoAct.gastado > 0 ? 100 : 0);
+        estadoMostrado = pasado ? 'over' : (pctMostrado >= 80 ? 'warn' : '');
+        statusMostrado = pasado ? 'Superado (S/ ' + fmt(periodoAct.gastado - periodoAct.permitido) + ' de más)' : Math.round(pctMostrado) + '%';
+        if(Math.abs(periodoAct.arrastre) > 0.005){
+          antTxt = ' (' + (periodoAct.arrastre > 0 ? '+' : '−') + 'S/ ' + fmt(Math.abs(periodoAct.arrastre)) + ' del anterior)';
+        }
+      }
+      if(rgMirrorShowRemaining && verPeriodo){
         const tramo = periodoAct.resto >= 0
-          ? '💵 Hasta el ' + rgDayLabel(periodoAct.to) + ': quedan S/ ' + fmt(periodoAct.resto) + ant
-          : '⚠️ Hasta el ' + rgDayLabel(periodoAct.to) + ': te pasaste S/ ' + fmt(Math.abs(periodoAct.resto)) + ant;
+          ? '💵 Hasta el ' + rgDayLabel(periodoAct.to) + ': quedan S/ ' + fmt(periodoAct.resto) + antTxt
+          : '⚠️ Hasta el ' + rgDayLabel(periodoAct.to) + ': te pasaste S/ ' + fmt(Math.abs(periodoAct.resto)) + antTxt;
         izq = tramo + (resto >= 0 ? ' · total S/ ' + fmt(resto) : ' · total pasado S/ ' + fmt(Math.abs(resto)));
       } else if(rgMirrorShowRemaining){
         izq = resto >= 0
           ? '💵 Te quedan S/ ' + fmt(resto) + (diasQuedan > 0 ? ' · S/ ' + fmt(resto / diasQuedan) + '/día' : '')
           : '⚠️ Te pasaste S/ ' + fmt(Math.abs(resto));
+      } else if(verPeriodo){
+        izq = '▶️ ' + dia2(periodoAct.from) + '–' + dia2(periodoAct.to) + (gName ? ' · ' + gName : '') +
+          ': S/ ' + fmt(periodoAct.gastado) + ' de S/ ' + fmt(periodoAct.permitido) + ' · ' +
+          (periodoAct.resto >= 0 ? 'te sobran S/ ' + fmt(periodoAct.resto) : 'te pasaste S/ ' + fmt(Math.abs(periodoAct.resto))) + antTxt;
       } else {
         izq = '📅 ' + fromLbl + '–' + toLbl + (gName ? ' · ' + gName : '') +
               ': S/ ' + fmt(spent) + ' de S/ ' + fmt(rangeGoal.amount);
       }
+      mtBar.className = 'cd-budget-bar mt-range-bar show ' + estadoMostrado;
       mtBar.innerHTML =
         '<div class="bb-label"><span class="bb-left">' + izq + '</span>' +
-        '<span class="bb-status bb-edit" title="Editar el límite">✎ ' + statusTxt + '</span>' + ojoHtml() + '</div>' +
-        '<div class="bb-track"><div class="bb-fill" style="width:' + pct + '%"></div></div>';
+        '<span class="bb-status bb-edit" title="Editar el límite">✎ ' + statusMostrado + '</span>' +
+        (periodoAct ? vistaHtml() : '') + ojoHtml() + '</div>' +
+        '<div class="bb-track"><div class="bb-fill" style="width:' + pctMostrado + '%"></div></div>';
       enlazarOjo(mtBar);
       enlazarEditar(mtBar);
+      enlazarVista(mtBar);
     }
   }
 }
@@ -3283,6 +3314,33 @@ function enlazarEditar(cont){
   btn.addEventListener('click', e=>{
     e.stopPropagation();
     openRangeGoalPage();
+  });
+}
+// Botón ⇄ de la barrita: con periodos cortos cambia entre ver SOLO el periodo
+// actual (por defecto) y ver el rango completo.
+let rgMirrorView = 'periodo'; // 'periodo' | 'rango'
+function loadRangeView(){
+  try{ rgMirrorView = localStorage.getItem(RANGE_VIEW_KEY) === 'rango' ? 'rango' : 'periodo'; }
+  catch(e){ rgMirrorView = 'periodo'; }
+}
+function saveRangeView(){
+  try{
+    if(rgMirrorView === 'rango') localStorage.setItem(RANGE_VIEW_KEY, 'rango');
+    else localStorage.removeItem(RANGE_VIEW_KEY);
+  }catch(e){}
+}
+function vistaHtml(){
+  return '<button type="button" class="bb-view" aria-label="Cambiar entre el periodo actual y el rango completo" title="' +
+    (rgMirrorView === 'periodo' ? 'Ver el rango completo' : 'Ver solo el periodo actual') + '">⇄</button>';
+}
+function enlazarVista(cont){
+  const b = cont.querySelector('.bb-view');
+  if(!b) return;
+  b.addEventListener('click', e=>{
+    e.stopPropagation(); // no abre la página ni alterna el texto
+    rgMirrorView = rgMirrorView === 'periodo' ? 'rango' : 'periodo';
+    saveRangeView();
+    renderRangeGoalBars();
   });
 }
 // Ojo de la barrita: tocarlo oculta/muestra, sin abrir la página del límite.
@@ -3398,6 +3456,15 @@ function rgCleanBlocks(blocks, from, to){
     .sort((a, b)=> a.to < b.to ? -1 : (a.to > b.to ? 1 : 0))
     .filter(b=>{ if(vistos[b.to]) return false; vistos[b.to] = true; return true; });
 }
+// Qué arrastres están activos: "sobra" (lo que sobra pasa al siguiente) y
+// "exceso" (lo que te pasaste se resta al siguiente). Entiende el `carry` viejo.
+function rgCarryFlags(goal){
+  const viejo = goal.carry !== false;
+  return {
+    sobra: goal.carrySobra !== undefined ? goal.carrySobra !== false : viejo,
+    exceso: goal.carryExceso !== undefined ? goal.carryExceso !== false : viejo
+  };
+}
 // Lista completa de periodos de un límite (vacía si no tiene periodos), con lo
 // gastado, lo permitido (monto base + arrastre) y lo que resta de cada uno.
 function rgPeriods(goal){
@@ -3406,7 +3473,7 @@ function rgPeriods(goal){
   if(!bl.length) return [];
   const hoy = todayStr();
   const excluded = goal.excluded || [];
-  const carryOn = goal.carry !== false;
+  const fl = rgCarryFlags(goal);
   let inicio = goal.from, repartido = 0;
   const per = bl.map(b=>{
     const p = {from: inicio, to: b.to, base: b.amount, ultimo: false};
@@ -3418,7 +3485,8 @@ function rgPeriods(goal){
   let carryIn = 0;
   per.forEach(p=>{
     p.estado = hoy < p.from ? 'pendiente' : (hoy > p.to ? 'cerrado' : 'en curso');
-    p.arrastre = carryOn ? carryIn : 0;
+    // Cada signo se aplica por separado: lo que sobró (+) y lo que te pasaste (−).
+    p.arrastre = carryIn > 0 ? (fl.sobra ? carryIn : 0) : (fl.exceso ? carryIn : 0);
     p.permitido = p.base + p.arrastre;
     p.gastado = rangeExpensesInWindow(p.from, p.to, goal.group || null, goal.cats)
       .filter(e=> excluded.indexOf(e.id) === -1)
@@ -3441,13 +3509,16 @@ function rgGoalForBlocks(){
   const eff = rgEffRange();
   if(!eff) return null;
   const base = rangeGoal || {excluded: Array.from(rgDraftExcluded), group: rgDraftGroup, cats: rgEffectiveCats()};
-  return Object.assign({}, base, {from: eff.from, to: eff.to, amount: eff.amount, blocks: rgDraftBlocks, carry: rgDraftCarry});
+  return Object.assign({}, base, {from: eff.from, to: eff.to, amount: eff.amount, blocks: rgDraftBlocks,
+    carrySobra: rgDraftCarrySobra, carryExceso: rgDraftCarryExceso});
 }
 // Guarda al toque (solo si el límite ya existe; si no, queda de borrador y se guarda al crearlo).
 function persistRgBlocks(){
   if(!rangeGoal) return;
   rangeGoal.blocks = rgCleanBlocks(rgDraftBlocks, rangeGoal.from, rangeGoal.to);
-  rangeGoal.carry = rgDraftCarry;
+  rangeGoal.carrySobra = rgDraftCarrySobra;
+  rangeGoal.carryExceso = rgDraftCarryExceso;
+  delete rangeGoal.carry;
   saveRangeGoal();
   renderRangeGoalBars();
 }
@@ -3527,21 +3598,27 @@ function renderRgBlockStats(){
   const list = document.getElementById('rgBlocksList');
   if(!list) return;
   const carryBtn = document.getElementById('rgCarryBtn');
+  const carryExcBtn = document.getElementById('rgCarryExcBtn');
   const addBtn = document.getElementById('rgBlockAdd');
   const sum = document.getElementById('rgBlocksSummary');
   const hay = rgDraftBlocks.length > 0;
   if(addBtn) addBtn.textContent = hay ? '+ Agregar periodo' : '+ Dividir en periodos';
   if(carryBtn){
     carryBtn.style.display = hay ? '' : 'none';
-    carryBtn.textContent = '↪ Lo que sobre pasa al siguiente: ' + (rgDraftCarry ? 'sí' : 'no');
-    carryBtn.classList.toggle('on', rgDraftCarry);
+    carryBtn.textContent = '↪ Lo que sobre pasa al siguiente: ' + (rgDraftCarrySobra ? 'sí' : 'no');
+    carryBtn.classList.toggle('on', rgDraftCarrySobra);
+  }
+  if(carryExcBtn){
+    carryExcBtn.style.display = hay ? '' : 'none';
+    carryExcBtn.textContent = '↩ Lo que me pase se resta al siguiente: ' + (rgDraftCarryExceso ? 'sí' : 'no');
+    carryExcBtn.classList.toggle('on', rgDraftCarryExceso);
   }
   const goal = rgGoalForBlocks();
   if(sum){ sum.className = 'rg-exp-hint'; sum.textContent = ''; }
   if(!hay || !goal) return;
   const per = rgPeriods(goal);
   const rows = list.querySelectorAll('.rg-block');
-  const carryOn = goal.carry !== false;
+  const fl = rgCarryFlags(goal);
   per.forEach((p, i)=>{
     const row = rows[i];
     if(!row) return;
@@ -3553,21 +3630,25 @@ function renderRgBlockStats(){
       row.querySelector('.rg-block-auto').textContent = 'Monto: S/ ' + fmt(p.base) + ' (se calcula solo)';
     }
     let html = '';
-    if(carryOn && Math.abs(p.arrastre) > 0.005){
+    if(Math.abs(p.arrastre) > 0.005){
       html += '<span class="rg-chip ' + (p.arrastre > 0 ? 'pos' : 'neg') + '">' +
         (p.arrastre > 0 ? '+' : '−') + 'S/ ' + fmt(Math.abs(p.arrastre)) + ' del periodo anterior</span> ';
     }
     if(p.estado === 'pendiente'){
-      html += 'Disponible S/ ' + fmt(p.permitido) + (carryOn && i > 0 ? ' + lo que sobre del anterior' : '');
+      html += 'Disponible S/ ' + fmt(p.permitido) +
+        (i > 0 && (fl.sobra || fl.exceso)
+          ? (fl.sobra && fl.exceso ? ' ± lo que sobre o te pases en el anterior'
+            : (fl.sobra ? ' + lo que sobre del anterior' : ' − lo que te pases del anterior'))
+          : '');
     } else if(p.estado === 'en curso'){
       html += 'Llevas S/ ' + fmt(p.gastado) + ' de S/ ' + fmt(p.permitido) + ' · ' +
         (p.resto >= 0 ? 'quedan S/ ' + fmt(p.resto) : 'te pasaste S/ ' + fmt(Math.abs(p.resto)));
     } else {
       html += 'Gastaste S/ ' + fmt(p.gastado) + ' de S/ ' + fmt(p.permitido) + ' · ';
-      if(carryOn && !p.ultimo){
-        html += p.resto >= 0 ? 'pasan S/ ' + fmt(p.resto) + ' al siguiente' : 'S/ ' + fmt(Math.abs(p.resto)) + ' menos para el siguiente';
+      if(p.resto >= 0){
+        html += (fl.sobra && !p.ultimo) ? 'pasan S/ ' + fmt(p.resto) + ' al siguiente' : 'sobraron S/ ' + fmt(p.resto);
       } else {
-        html += p.resto >= 0 ? 'sobraron S/ ' + fmt(p.resto) : 'te pasaste S/ ' + fmt(Math.abs(p.resto));
+        html += (fl.exceso && !p.ultimo) ? 'S/ ' + fmt(Math.abs(p.resto)) + ' menos para el siguiente' : 'te pasaste S/ ' + fmt(Math.abs(p.resto));
       }
     }
     row.querySelector('.rg-block-stat').innerHTML = html;
@@ -3605,7 +3686,12 @@ document.getElementById('rgBlockAdd').addEventListener('click', ()=>{
   renderRgBlocks();
 });
 document.getElementById('rgCarryBtn').addEventListener('click', ()=>{
-  rgDraftCarry = !rgDraftCarry;
+  rgDraftCarrySobra = !rgDraftCarrySobra;
+  persistRgBlocks();
+  renderRgBlockStats();
+});
+document.getElementById('rgCarryExcBtn').addEventListener('click', ()=>{
+  rgDraftCarryExceso = !rgDraftCarryExceso;
   persistRgBlocks();
   renderRgBlockStats();
 });
@@ -3617,7 +3703,8 @@ function openRangeGoalPage(){
   rgDraftGroup = rangeGoal ? (rangeGoal.group || null) : (activeGroup || null);
   rgDraftCats = new Set(rangeGoal && rangeGoal.cats ? rangeGoal.cats : []);
   rgDraftBlocks = rangeGoal && rangeGoal.blocks ? rangeGoal.blocks.map(b=> ({to: b.to, amount: b.amount})) : [];
-  rgDraftCarry = rangeGoal ? rangeGoal.carry !== false : true;
+  rgDraftCarrySobra = rangeGoal ? rangeGoal.carrySobra !== false : true;
+  rgDraftCarryExceso = rangeGoal ? rangeGoal.carryExceso !== false : true;
   page.classList.add('open');
   page.setAttribute('aria-hidden', 'false');
   bringToFront(page);
@@ -3658,7 +3745,8 @@ document.getElementById('rgSave').addEventListener('click', ()=>{
   const excluded = idsInWindow.filter(id=> rgDraftExcluded.has(id));
   rangeGoal = {from: from, to: to, amount: amount, excluded: excluded,
                group: rgEffectiveGroup(), cats: rgEffectiveCats(),
-               blocks: rgCleanBlocks(rgDraftBlocks, from, to), carry: rgDraftCarry};
+               blocks: rgCleanBlocks(rgDraftBlocks, from, to),
+               carrySobra: rgDraftCarrySobra, carryExceso: rgDraftCarryExceso};
   const periodosFuera = rgDraftBlocks.length - rangeGoal.blocks.length;
   rgDraftBlocks = rangeGoal.blocks.map(b=> ({to: b.to, amount: b.amount}));
   if(periodosFuera > 0) showToast(periodosFuera + (periodosFuera === 1 ? ' periodo quedó fuera' : ' periodos quedaron fuera') + ' de las nuevas fechas y se quitó');
@@ -3672,7 +3760,8 @@ document.getElementById('rgClear').addEventListener('click', ()=>{
   rgDraftGroup = activeGroup || null;
   rgDraftCats = new Set();
   rgDraftBlocks = [];
-  rgDraftCarry = true;
+  rgDraftCarrySobra = true;
+  rgDraftCarryExceso = true;
   saveRangeGoal();
   renderRangeGoal();
 });
@@ -5681,6 +5770,7 @@ loadSimAutoAvoidCats();
 loadAvoidableExceptions();
 loadRangeGoal();
 loadRangeBarHidden();
+loadRangeView();
 renderRangeBarToggle();
 loadShowCatCompare();
 document.getElementById('mtCompareToggleBtn').classList.toggle('active', showCatCompare);
