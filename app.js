@@ -3016,7 +3016,14 @@ document.getElementById('mtBudgetClear').addEventListener('click', ()=>{
    `cats` = filtro opcional por categoría: si tiene ids, SOLO cuentan los gastos
    de esas categorías (ej. un límite personal que no debe tocar "Ads"); vacío =
    cuentan todas. El grupo y las categorías también se guardan al toque. */
-let rangeGoal = null; // {from, to, amount, excluded:[ids], group:id|null, cats:[catIds]} | null
+/* `blocks` = periodos cortos opcionales dentro del límite: [{to, amount}] con la
+   fecha en que termina cada periodo y su monto. NO se guarda el último periodo:
+   siempre llega hasta el final del rango y su monto es lo que falta para el total
+   (amount menos la suma de los demás), así el reparto nunca descuadra. Cada
+   periodo empieza el día siguiente al fin del anterior (el primero, en `from`).
+   `carry` (por defecto sí) = lo que sobra de un periodo YA CERRADO se suma al
+   siguiente, y si te pasaste, se le resta. */
+let rangeGoal = null; // {from, to, amount, excluded:[ids], group:id|null, cats:[catIds], blocks:[{to,amount}], carry:bool} | null
 // La barrita del límite en la pantalla principal se puede ocultar (con el ojo de
 // la propia barrita o desde ⚙️ Ajustes) para que no ocupe espacio. Oculta, queda
 // solo una línea chiquita con el ojo tachado para volver a prenderla.
@@ -3047,11 +3054,14 @@ function renderRangeBarToggle(){
 let rgDraftExcluded = new Set(); // borrador de ids excluidos mientras se edita la página
 let rgDraftGroup = null;         // grupo elegido en la página (borrador)
 let rgDraftCats = new Set();     // categorías elegidas en la página (vacío = todas)
+let rgDraftBlocks = [];          // periodos cortos [{to:'YYYY-MM-DD', amount}] (todos menos el último)
+let rgDraftCarry = true;         // ¿lo que sobra de un periodo pasa al siguiente?
 function loadRangeGoal(){
   try{ rangeGoal = JSON.parse(localStorage.getItem(RANGE_GOAL_KEY)) || null; }
   catch(e){ rangeGoal = null; }
   if(rangeGoal && !Array.isArray(rangeGoal.excluded)) rangeGoal.excluded = [];
   if(rangeGoal && !Array.isArray(rangeGoal.cats)) rangeGoal.cats = [];
+  if(rangeGoal && !Array.isArray(rangeGoal.blocks)) rangeGoal.blocks = [];
 }
 function saveRangeGoal(){
   try{
@@ -3160,6 +3170,7 @@ function renderRangeGoal(){
   document.getElementById('rgTo').value = rangeGoal ? rangeGoal.to : '';
   document.getElementById('rgAmount').value = rangeGoal ? rangeGoal.amount : '';
   renderRgFilters();
+  renderRgBlocks();
   renderRgExpList();
   renderRangeGoalBars();
 }
@@ -3228,7 +3239,16 @@ function renderRangeGoalBars(){
       const resto = rangeGoal.amount - spent;
       const diasQuedan = diasHastaFin(rangeGoal.to);
       let izq;
-      if(rgMirrorShowRemaining){
+      const periodoAct = rgPeriods(rangeGoal).find(p=> p.estado === 'en curso') || null;
+      if(rgMirrorShowRemaining && periodoAct){
+        // Con periodos cortos lo que importa ahora es el tramo en el que estás.
+        const ant = Math.abs(periodoAct.arrastre) > 0.005
+          ? ' (' + (periodoAct.arrastre > 0 ? '+' : '−') + 'S/ ' + fmt(Math.abs(periodoAct.arrastre)) + ' del anterior)' : '';
+        const tramo = periodoAct.resto >= 0
+          ? '💵 Hasta el ' + rgDayLabel(periodoAct.to) + ': quedan S/ ' + fmt(periodoAct.resto) + ant
+          : '⚠️ Hasta el ' + rgDayLabel(periodoAct.to) + ': te pasaste S/ ' + fmt(Math.abs(periodoAct.resto)) + ant;
+        izq = tramo + (resto >= 0 ? ' · total S/ ' + fmt(resto) : ' · total pasado S/ ' + fmt(Math.abs(resto)));
+      } else if(rgMirrorShowRemaining){
         izq = resto >= 0
           ? '💵 Te quedan S/ ' + fmt(resto) + (diasQuedan > 0 ? ' · S/ ' + fmt(resto / diasQuedan) + '/día' : '')
           : '⚠️ Te pasaste S/ ' + fmt(Math.abs(resto));
@@ -3344,6 +3364,251 @@ function persistRgExcluded(){
   saveRangeGoal();
   renderRangeGoalBars(); // actualiza totales sin tocar lo que haya en los campos
 }
+/* ---------- Periodos cortos dentro del límite por rango ----------
+   Ej: S/ 310 del 13 al 25 de nov, repartidos en S/ 60 hasta el 15, S/ 120 del
+   16 al 20 y S/ 130 del 21 al 25. Cada periodo muestra cuánto llevas, cuánto te
+   queda y, si activaste "lo que sobre pasa al siguiente", el arrastre del anterior
+   (verde si sobró, rojo si te pasaste). El arrastre solo sale de periodos YA
+   CERRADOS: mientras uno sigue en curso, el siguiente muestra su monto base. */
+function dateStrLocal(d){
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function todayStr(){ return dateStrLocal(new Date()); }
+function addDaysStr(str, n){
+  const d = new Date(str + 'T12:00:00');
+  d.setDate(d.getDate() + n);
+  return dateStrLocal(d);
+}
+function daysBetweenStr(a, b){
+  return Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 86400000);
+}
+function rgDayLabel(str){
+  return new Date(str + 'T12:00:00').toLocaleDateString('es-PE', {day:'numeric', month:'short'});
+}
+function rgFechaValida(s){
+  return typeof s === 'string' && s.length === 10 && s.charAt(4) === '-' && s.charAt(7) === '-';
+}
+// Deja solo periodos válidos: fecha dentro del rango y ANTES del último día (el
+// último periodo siempre existe y llega hasta el final), ordenados y sin repetir.
+function rgCleanBlocks(blocks, from, to){
+  const vistos = {};
+  return (blocks || [])
+    .map(b=> ({to: String((b && b.to) || ''), amount: Math.max(0, parseFloat(b && b.amount) || 0)}))
+    .filter(b=> rgFechaValida(b.to) && b.to >= from && b.to < to)
+    .sort((a, b)=> a.to < b.to ? -1 : (a.to > b.to ? 1 : 0))
+    .filter(b=>{ if(vistos[b.to]) return false; vistos[b.to] = true; return true; });
+}
+// Lista completa de periodos de un límite (vacía si no tiene periodos), con lo
+// gastado, lo permitido (monto base + arrastre) y lo que resta de cada uno.
+function rgPeriods(goal){
+  if(!goal || !goal.from || !goal.to) return [];
+  const bl = rgCleanBlocks(goal.blocks, goal.from, goal.to);
+  if(!bl.length) return [];
+  const hoy = todayStr();
+  const excluded = goal.excluded || [];
+  const carryOn = goal.carry !== false;
+  let inicio = goal.from, repartido = 0;
+  const per = bl.map(b=>{
+    const p = {from: inicio, to: b.to, base: b.amount, ultimo: false};
+    inicio = addDaysStr(b.to, 1);
+    repartido += b.amount;
+    return p;
+  });
+  per.push({from: inicio, to: goal.to, base: Math.max(0, (goal.amount || 0) - repartido), ultimo: true});
+  let carryIn = 0;
+  per.forEach(p=>{
+    p.estado = hoy < p.from ? 'pendiente' : (hoy > p.to ? 'cerrado' : 'en curso');
+    p.arrastre = carryOn ? carryIn : 0;
+    p.permitido = p.base + p.arrastre;
+    p.gastado = rangeExpensesInWindow(p.from, p.to, goal.group || null, goal.cats)
+      .filter(e=> excluded.indexOf(e.id) === -1)
+      .reduce((s, e)=> s + e.amount, 0);
+    p.resto = p.permitido - p.gastado;
+    carryIn = (p.estado === 'cerrado') ? p.resto : 0;
+  });
+  return per;
+}
+// Rango con el que se arman los periodos: el guardado, o el de los campos si
+// todavía no hay límite guardado.
+function rgEffRange(){
+  if(rangeGoal) return {from: rangeGoal.from, to: rangeGoal.to, amount: rangeGoal.amount};
+  const from = document.getElementById('rgFrom').value;
+  const to = document.getElementById('rgTo').value;
+  if(!from || !to || from > to) return null;
+  return {from: from, to: to, amount: parseFloat(document.getElementById('rgAmount').value) || 0};
+}
+function rgGoalForBlocks(){
+  const eff = rgEffRange();
+  if(!eff) return null;
+  const base = rangeGoal || {excluded: Array.from(rgDraftExcluded), group: rgDraftGroup, cats: rgEffectiveCats()};
+  return Object.assign({}, base, {from: eff.from, to: eff.to, amount: eff.amount, blocks: rgDraftBlocks, carry: rgDraftCarry});
+}
+// Guarda al toque (solo si el límite ya existe; si no, queda de borrador y se guarda al crearlo).
+function persistRgBlocks(){
+  if(!rangeGoal) return;
+  rangeGoal.blocks = rgCleanBlocks(rgDraftBlocks, rangeGoal.from, rangeGoal.to);
+  rangeGoal.carry = rgDraftCarry;
+  saveRangeGoal();
+  renderRangeGoalBars();
+}
+// Arma las filas de periodos (campos editables). Solo se llama al abrir, al
+// agregar/quitar o al cambiar fechas: escribir un monto NO reconstruye la lista
+// (si no, se perdería el foco al pasar de un campo a otro).
+function renderRgBlocks(){
+  const block = document.getElementById('rgBlocksBlock');
+  const list = document.getElementById('rgBlocksList');
+  if(!block || !list) return;
+  const eff = rgEffRange();
+  if(!eff){ block.style.display = 'none'; list.innerHTML = ''; return; }
+  block.style.display = 'block';
+  rgDraftBlocks = rgCleanBlocks(rgDraftBlocks, eff.from, eff.to);
+  list.innerHTML = '';
+  if(rgDraftBlocks.length){
+    rgDraftBlocks.forEach((b, i)=>{
+      const row = document.createElement('div');
+      row.className = 'rg-block';
+      row.innerHTML =
+        '<div class="rg-block-head"><span class="rg-block-label"></span>' +
+        '<button type="button" class="fn-del" aria-label="Quitar este periodo">✕</button></div>' +
+        '<div class="rg-block-fields">' +
+          '<label>Hasta el<input type="date" class="date-input rg-b-to"></label>' +
+          '<label>Monto (S/)<input type="number" class="rg-b-amt" inputmode="decimal" step="0.01" placeholder="0.00"></label>' +
+        '</div>' +
+        '<div class="rg-block-stat"></div>' +
+        '<div class="ms-track"><div class="ms-fill"></div></div>';
+      const toInp = row.querySelector('.rg-b-to');
+      toInp.value = b.to;
+      toInp.min = eff.from;
+      toInp.max = addDaysStr(eff.to, -1);
+      const amtInp = row.querySelector('.rg-b-amt');
+      amtInp.value = b.amount;
+      toInp.addEventListener('change', ()=>{
+        const v = toInp.value;
+        const otros = rgDraftBlocks.filter((x, j)=> j !== i).map(x=> x.to);
+        if(!rgFechaValida(v) || v < eff.from || v >= eff.to || otros.indexOf(v) !== -1){
+          toInp.value = rgDraftBlocks[i].to;
+          showToast('Esa fecha no sirve: debe estar dentro del rango, antes del último día, y no repetirse');
+          return;
+        }
+        rgDraftBlocks[i].to = v;
+        const ordenado = rgDraftBlocks.slice().sort((x, y)=> x.to < y.to ? -1 : (x.to > y.to ? 1 : 0));
+        const cambioOrden = ordenado.some((x, k)=> x !== rgDraftBlocks[k]);
+        rgDraftBlocks = ordenado;
+        persistRgBlocks();
+        if(cambioOrden) renderRgBlocks(); else renderRgBlockStats();
+      });
+      amtInp.addEventListener('change', ()=>{
+        const v = Math.max(0, parseFloat(amtInp.value) || 0);
+        rgDraftBlocks[i].amount = v;
+        amtInp.value = v;
+        persistRgBlocks();
+        renderRgBlockStats();
+      });
+      row.querySelector('.fn-del').addEventListener('click', ()=>{
+        rgDraftBlocks.splice(i, 1);
+        persistRgBlocks();
+        renderRgBlocks();
+      });
+      list.appendChild(row);
+    });
+    const last = document.createElement('div');
+    last.className = 'rg-block rg-block-last';
+    last.innerHTML =
+      '<div class="rg-block-head"><span class="rg-block-label"></span></div>' +
+      '<div class="rg-block-auto"></div>' +
+      '<div class="rg-block-stat"></div>' +
+      '<div class="ms-track"><div class="ms-fill"></div></div>';
+    list.appendChild(last);
+  }
+  renderRgBlockStats();
+}
+// Solo los textos, barras y el resumen de cada periodo (no toca los campos).
+function renderRgBlockStats(){
+  const list = document.getElementById('rgBlocksList');
+  if(!list) return;
+  const carryBtn = document.getElementById('rgCarryBtn');
+  const addBtn = document.getElementById('rgBlockAdd');
+  const sum = document.getElementById('rgBlocksSummary');
+  const hay = rgDraftBlocks.length > 0;
+  if(addBtn) addBtn.textContent = hay ? '+ Agregar periodo' : '+ Dividir en periodos';
+  if(carryBtn){
+    carryBtn.style.display = hay ? '' : 'none';
+    carryBtn.textContent = '↪ Lo que sobre pasa al siguiente: ' + (rgDraftCarry ? 'sí' : 'no');
+    carryBtn.classList.toggle('on', rgDraftCarry);
+  }
+  const goal = rgGoalForBlocks();
+  if(sum){ sum.className = 'rg-exp-hint'; sum.textContent = ''; }
+  if(!hay || !goal) return;
+  const per = rgPeriods(goal);
+  const rows = list.querySelectorAll('.rg-block');
+  const carryOn = goal.carry !== false;
+  per.forEach((p, i)=>{
+    const row = rows[i];
+    if(!row) return;
+    const icono = p.estado === 'cerrado' ? '✅' : (p.estado === 'en curso' ? '▶️' : '⏳');
+    row.querySelector('.rg-block-label').textContent = icono + ' Periodo ' + (i + 1) + ' · ' +
+      rgDayLabel(p.from) + ' al ' + rgDayLabel(p.to) + (p.ultimo ? ' (lo que queda)' : '');
+    row.classList.toggle('actual', p.estado === 'en curso');
+    if(p.ultimo){
+      row.querySelector('.rg-block-auto').textContent = 'Monto: S/ ' + fmt(p.base) + ' (se calcula solo)';
+    }
+    let html = '';
+    if(carryOn && Math.abs(p.arrastre) > 0.005){
+      html += '<span class="rg-chip ' + (p.arrastre > 0 ? 'pos' : 'neg') + '">' +
+        (p.arrastre > 0 ? '+' : '−') + 'S/ ' + fmt(Math.abs(p.arrastre)) + ' del periodo anterior</span> ';
+    }
+    if(p.estado === 'pendiente'){
+      html += 'Disponible S/ ' + fmt(p.permitido) + (carryOn && i > 0 ? ' + lo que sobre del anterior' : '');
+    } else if(p.estado === 'en curso'){
+      html += 'Llevas S/ ' + fmt(p.gastado) + ' de S/ ' + fmt(p.permitido) + ' · ' +
+        (p.resto >= 0 ? 'quedan S/ ' + fmt(p.resto) : 'te pasaste S/ ' + fmt(Math.abs(p.resto)));
+    } else {
+      html += 'Gastaste S/ ' + fmt(p.gastado) + ' de S/ ' + fmt(p.permitido) + ' · ';
+      if(carryOn && !p.ultimo){
+        html += p.resto >= 0 ? 'pasan S/ ' + fmt(p.resto) + ' al siguiente' : 'S/ ' + fmt(Math.abs(p.resto)) + ' menos para el siguiente';
+      } else {
+        html += p.resto >= 0 ? 'sobraron S/ ' + fmt(p.resto) : 'te pasaste S/ ' + fmt(Math.abs(p.resto));
+      }
+    }
+    row.querySelector('.rg-block-stat').innerHTML = html;
+    const pct = p.permitido > 0 ? p.gastado / p.permitido * 100 : (p.gastado > 0 ? 100 : 0);
+    const fill = row.querySelector('.ms-fill');
+    fill.style.width = Math.min(pct, 100) + '%';
+    fill.className = 'ms-fill' + (pct >= 100 ? ' over' : (pct >= 80 ? ' warn' : ''));
+  });
+  if(sum){
+    const repartido = rgDraftBlocks.reduce((s, b)=> s + b.amount, 0);
+    if(!(goal.amount > 0)){
+      sum.textContent = 'Pon el monto máximo arriba para que el último periodo se calcule solo.';
+    } else if(repartido > goal.amount + 0.005){
+      sum.className = 'rg-exp-hint rg-warn';
+      sum.textContent = '⚠️ Los periodos suman S/ ' + fmt(repartido) + ' y pasan tu monto máximo (S/ ' + fmt(goal.amount) +
+        ') por S/ ' + fmt(repartido - goal.amount) + ': el último periodo queda en 0.';
+    }
+  }
+}
+// Agregar un periodo parte el ÚLTIMO en dos (por la mitad de sus días y de su
+// monto), así el total sigue cuadrando y solo hay que ajustar fechas y montos.
+document.getElementById('rgBlockAdd').addEventListener('click', ()=>{
+  const eff = rgEffRange();
+  if(!eff){ showToast('Primero pon las fechas del límite'); return; }
+  const bl = rgCleanBlocks(rgDraftBlocks, eff.from, eff.to);
+  const ultimoDesde = bl.length ? addDaysStr(bl[bl.length - 1].to, 1) : eff.from;
+  const dias = daysBetweenStr(ultimoDesde, eff.to) + 1;
+  if(dias < 2){ showToast('No quedan días para dividir'); return; }
+  const mitad = Math.floor(dias / 2);
+  const nuevoHasta = addDaysStr(ultimoDesde, mitad - 1);
+  const repartido = bl.reduce((s, b)=> s + b.amount, 0);
+  const baseUltimo = Math.max(0, eff.amount - repartido);
+  rgDraftBlocks = bl.concat([{to: nuevoHasta, amount: Math.round(baseUltimo * mitad / dias)}]);
+  persistRgBlocks();
+  renderRgBlocks();
+});
+document.getElementById('rgCarryBtn').addEventListener('click', ()=>{
+  rgDraftCarry = !rgDraftCarry;
+  persistRgBlocks();
+  renderRgBlockStats();
+});
 function openRangeGoalPage(){
   const page = document.getElementById('rangeGoalPage');
   // El borrador de excluidos arranca desde lo que ya estaba guardado.
@@ -3351,6 +3616,8 @@ function openRangeGoalPage(){
   // El alcance arranca del límite guardado; si todavía no hay, del grupo activo.
   rgDraftGroup = rangeGoal ? (rangeGoal.group || null) : (activeGroup || null);
   rgDraftCats = new Set(rangeGoal && rangeGoal.cats ? rangeGoal.cats : []);
+  rgDraftBlocks = rangeGoal && rangeGoal.blocks ? rangeGoal.blocks.map(b=> ({to: b.to, amount: b.amount})) : [];
+  rgDraftCarry = rangeGoal ? rangeGoal.carry !== false : true;
   page.classList.add('open');
   page.setAttribute('aria-hidden', 'false');
   bringToFront(page);
@@ -3375,8 +3642,11 @@ document.getElementById('rangeBarToggle').addEventListener('click', toggleRangeB
 document.getElementById('rgHiddenBtn').addEventListener('click', toggleRangeBarHidden);
 document.getElementById('rgBack').addEventListener('click', closeRangeGoalPage);
 // Al cambiar las fechas, refresca la lista de gastos del rango en vivo.
-document.getElementById('rgFrom').addEventListener('change', renderRgExpList);
-document.getElementById('rgTo').addEventListener('change', renderRgExpList);
+function rgFechasCambiaron(){ renderRgExpList(); renderRgBlocks(); }
+document.getElementById('rgFrom').addEventListener('change', rgFechasCambiaron);
+document.getElementById('rgTo').addEventListener('change', rgFechasCambiaron);
+// Sin límite guardado todavía, el último periodo se recalcula mientras se escribe el monto.
+document.getElementById('rgAmount').addEventListener('input', ()=>{ if(!rangeGoal) renderRgBlockStats(); });
 document.getElementById('rgSave').addEventListener('click', ()=>{
   const from = document.getElementById('rgFrom').value;
   const to = document.getElementById('rgTo').value;
@@ -3387,7 +3657,11 @@ document.getElementById('rgSave').addEventListener('click', ()=>{
   const idsInWindow = rangeExpensesInWindow(from, to, rgEffectiveGroup(), rgEffectiveCats()).map(e=>e.id);
   const excluded = idsInWindow.filter(id=> rgDraftExcluded.has(id));
   rangeGoal = {from: from, to: to, amount: amount, excluded: excluded,
-               group: rgEffectiveGroup(), cats: rgEffectiveCats()};
+               group: rgEffectiveGroup(), cats: rgEffectiveCats(),
+               blocks: rgCleanBlocks(rgDraftBlocks, from, to), carry: rgDraftCarry};
+  const periodosFuera = rgDraftBlocks.length - rangeGoal.blocks.length;
+  rgDraftBlocks = rangeGoal.blocks.map(b=> ({to: b.to, amount: b.amount}));
+  if(periodosFuera > 0) showToast(periodosFuera + (periodosFuera === 1 ? ' periodo quedó fuera' : ' periodos quedaron fuera') + ' de las nuevas fechas y se quitó');
   rgDraftExcluded = new Set(excluded);
   saveRangeGoal();
   renderRangeGoal();
@@ -3397,6 +3671,8 @@ document.getElementById('rgClear').addEventListener('click', ()=>{
   rgDraftExcluded = new Set();
   rgDraftGroup = activeGroup || null;
   rgDraftCats = new Set();
+  rgDraftBlocks = [];
+  rgDraftCarry = true;
   saveRangeGoal();
   renderRangeGoal();
 });

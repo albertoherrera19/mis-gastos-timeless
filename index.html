@@ -564,6 +564,16 @@
       <button class="cd-budget-btn" id="rgSave" type="button">Guardar</button>
       <button class="cd-budget-btn cd-budget-clear" id="rgClear" type="button">Quitar</button>
     </div>
+    <div class="rg-blocks-block" id="rgBlocksBlock" style="display:none">
+      <div class="cd-color-title cd-budget-title">Periodos cortos (opcional)</div>
+      <div class="rg-exp-hint">Reparte tu monto en tramos más cortos. Ej: S/ 60 hasta el 15, S/ 120 del 16 al 20 y el resto del 21 al 25. El último periodo se calcula solo (monto máximo menos lo de los demás). Si en un periodo gastas menos, lo que sobra se suma al siguiente; si gastas de más, se le resta. Se guarda al toque.</div>
+      <div class="rg-blocks-list" id="rgBlocksList"></div>
+      <div class="rg-blocks-actions">
+        <button type="button" class="cd-budget-btn" id="rgBlockAdd">+ Dividir en periodos</button>
+        <button type="button" class="pref-toggle on" id="rgCarryBtn" style="display:none"></button>
+      </div>
+      <div class="rg-exp-hint" id="rgBlocksSummary"></div>
+    </div>
     <div class="rg-filter-block">
       <div class="cd-color-title cd-budget-title">¿Qué cuenta en este límite?</div>
       <div class="rg-exp-hint">Por defecto cuenta el grupo donde creas el límite. Si además marcas categorías, solo esas cuentan; si no marcas ninguna, cuentan todas. Esto se guarda al toque (el botón "Guardar" es solo para las fechas y el monto).</div>
