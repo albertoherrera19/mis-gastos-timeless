@@ -900,28 +900,90 @@ function reintentarRechazados(){
 // El /exec sí deja leer la respuesta desde otro origen (comprobado el 17-oct
 // con Content-Type text/plain, que no dispara preflight). Así que ahora se lee
 // el {ok:...} y SOLO se borra de la cola cuando el servidor confirma.
+// --- Robustez del envío (27-nov-2026): timeout, reintento con espera y diagnóstico ---
+// En iOS una petición puede quedar colgada para siempre si la app pasa a segundo
+// plano; sin timeout, sheetsFlushing quedaba en true y nada volvía a enviarse.
+const SYNC_FETCH_TIMEOUT_MS = 30000;
+const SYNC_FLUSH_COLGADO_MS = 45000;
+const SYNC_PAUSA_MS = 400;
+const SYNC_REINTENTOS_MS = [10000, 30000, 120000, 300000];
+const SYNC_ULTIMO_KEY = 'timeless_sync_ultimo';
+const SYNC_HOY_KEY = 'timeless_sync_hoy';
+const SYNC_AVANZANDO_MS = 10 * 60 * 1000;
+let sheetsFlushDesde = 0;
+let sheetsFlushToken = 0;
+let sheetsReintentoTimer = null;
+let sheetsReintentoN = 0;
+
+function diaLocalISO(){
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+function leerSyncUltimo(){
+  try{ return JSON.parse(localStorage.getItem(SYNC_ULTIMO_KEY)) || null; }catch(e){ return null; }
+}
+function leerEnviadosHoy(){
+  try{
+    const o = JSON.parse(localStorage.getItem(SYNC_HOY_KEY));
+    if(o && o.dia === diaLocalISO()) return Number(o.n) || 0;
+  }catch(e){}
+  return 0;
+}
+function registrarIntentoSync(resultado){
+  try{ localStorage.setItem(SYNC_ULTIMO_KEY, JSON.stringify({cuando: Date.now(), resultado: resultado})); }catch(e){}
+  if(resultado === 'ok'){
+    try{ localStorage.setItem(SYNC_HOY_KEY, JSON.stringify({dia: diaLocalISO(), n: leerEnviadosHoy() + 1})); }catch(e){}
+    sheetsReintentoN = 0;
+    if(sheetsReintentoTimer){ clearTimeout(sheetsReintentoTimer); sheetsReintentoTimer = null; }
+  }
+}
+// Un solo timer a la vez: 10 s, 30 s, 2 min y luego cada 5 min.
+function programarReintentoSync(){
+  if(sheetsReintentoTimer) clearTimeout(sheetsReintentoTimer);
+  const ms = SYNC_REINTENTOS_MS[Math.min(sheetsReintentoN, SYNC_REINTENTOS_MS.length - 1)];
+  sheetsReintentoN++;
+  sheetsReintentoTimer = setTimeout(() => { sheetsReintentoTimer = null; flushSheetsQueue(); }, ms);
+}
+
 function flushSheetsQueue(){
-  if(!sheetsSyncEnabled() || sheetsFlushing) return;
+  if(!sheetsSyncEnabled()) return;
+  if(sheetsFlushing){
+    // Seguro: si lleva demasiado en true, se considera colgado y se libera.
+    if(Date.now() - sheetsFlushDesde <= SYNC_FLUSH_COLGADO_MS) return;
+    sheetsFlushing = false;
+    sheetsFlushToken++; // lo que llegue tarde de esa petición vieja se ignora
+  }
   const q = loadSheetsQueue();
   if(q.length === 0){ pintarAvisoSync(); return; }
   if(typeof navigator !== 'undefined' && navigator.onLine === false) return;
   sheetsFlushing = true;
+  sheetsFlushDesde = Date.now();
+  const miToken = ++sheetsFlushToken;
   const item = q[0];
-  fetch(SHEETS_WEBHOOK_URL, {
+  let status = '?';
+  let agotado = false;
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = setTimeout(() => { agotado = true; if(ctrl) ctrl.abort(); }, SYNC_FETCH_TIMEOUT_MS);
+  const opts = {
     method: 'POST',
     headers: {'Content-Type': 'text/plain;charset=utf-8'},
     body: cuerpoApi(item)
-  }).then(r => r.text()).then(txt => {
+  };
+  if(ctrl) opts.signal = ctrl.signal;
+  fetch(SHEETS_WEBHOOK_URL, opts).then(r => { status = r.status; return r.text(); }).then(txt => {
+    clearTimeout(timer);
+    if(miToken !== sheetsFlushToken) return;
     let resp = null;
     try{ resp = JSON.parse(txt); }catch(e){}
     sheetsFlushing = false;
     const quitarItem = () => saveSheetsQueue(loadSheetsQueue().filter(x=> (x._qid || x.id) !== (item._qid || item.id)));
     const seguir = () => {
-      if(loadSheetsQueue().length > 0) flushSheetsQueue(); // sigue con el resto de pendientes
+      if(loadSheetsQueue().length > 0) setTimeout(flushSheetsQueue, SYNC_PAUSA_MS); // pausa: nada de ráfagas
       else pintarAvisoSync();
     };
     if(resp && resp.ok){
       quitarItem();
+      registrarIntentoSync('ok');
       marcarSyncOk();
       seguir();
       return;
@@ -929,22 +991,26 @@ function flushSheetsQueue(){
     // Borrar un gasto que nunca llegó al Sheets: ya "no está", que es lo que se quería.
     if(resp && item.type === 'gastoEliminar' && resp.error === 'No existe ese ID'){
       quitarItem();
+      registrarIntentoSync('ok');
       marcarSyncOk();
       seguir();
       return;
     }
     // Clave mala: NO se saca nada de la cola; se detiene hasta que se arregle la clave.
     if(resp && resp.error === 'clave'){
+      registrarIntentoSync('clave no coincide');
       marcarSyncError('clave', 'clave');
       return;
     }
     // Respuesta que no es JSON (p.ej. página de error de Google): puede ser un fallo
     // temporal. Se cuenta por ítem y recién al 3er fallo va a rechazados.
     if(!resp){
+      registrarIntentoSync('respuesta no válida (HTTP ' + status + ')');
       const intentos = (item._intentos || 0) + 1;
       if(intentos < 3){
         saveSheetsQueue(loadSheetsQueue().map(x => (x._qid || x.id) === (item._qid || item.id) ? Object.assign({}, x, {_intentos: intentos}) : x));
-        pintarAvisoSync(); // se reintenta en el próximo envío; no se sigue con los demás
+        pintarAvisoSync();
+        programarReintentoSync();
         return;
       }
       quitarItem();
@@ -957,14 +1023,24 @@ function flushSheetsQueue(){
     // Se aparta a la lista de rechazados (se pueden reintentar desde ⚙️) y se continúa.
     quitarItem();
     const err = resp.error ? String(resp.error) : 'respuesta sin ok: ' + String(txt || '').slice(0, 150);
+    registrarIntentoSync('rechazado: ' + err);
     agregarRechazado(item, err);
     marcarSyncError('rechazo', err);
     seguir();
-  }).catch(()=>{
-    sheetsFlushing = false; // sin internet: queda pendiente para el próximo intento
+  }).catch(e => {
+    clearTimeout(timer);
+    if(miToken !== sheetsFlushToken) return;
+    sheetsFlushing = false;
+    registrarIntentoSync(agotado ? 'tiempo agotado (30 s)' : 'error de red: ' + ((e && e.message) || e));
     pintarAvisoSync();
+    programarReintentoSync(); // el gasto sigue en la cola; se reintenta solo mientras la app esté abierta
   });
 }
+
+window.addEventListener('pageshow', () => { flushSheetsQueue(); });
+document.addEventListener('visibilitychange', () => {
+  if(document.visibilityState === 'visible') flushSheetsQueue();
+});
 
 /* ---------- Aviso de "tus gastos no están llegando" ----------
  * Alberto no quiere una franja en la pantalla principal (17-oct-2026): el
@@ -1011,25 +1087,43 @@ function problemaSync(){
   if(rech.length > 0) return {motivo: 'rechazados', pend: pend, rechazados: rech.length, error: rech[rech.length-1].error || ''};
   if(est.ok === false) return {motivo: est.motivo || 'rechazo', pend: pend, error: est.error || ''};
   const vieja = colaMasViejaMs(q);
-  if(pend > 0 && vieja && Date.now() - vieja > SYNC_ATASCADO_MS) return {motivo: 'atascado', pend: pend};
+  const ult = leerSyncUltimo();
+  const avanzando = !!(ult && ult.resultado === 'ok' && Date.now() - ult.cuando < SYNC_AVANZANDO_MS);
+  if(!avanzando && pend > 0 && vieja && Date.now() - vieja > SYNC_ATASCADO_MS) return {motivo: 'atascado', pend: pend, ultimo: ult ? ult.resultado : 'ninguno todavía'};
   return null;
 }
 function textoProblemaSync(p){
   const cuantos = p.pend > 0 ? (p.pend === 1 ? '1 gasto no ha llegado' : p.pend + ' gastos no han llegado') + ' al dashboard. ' : '';
   if(p.motivo === 'clave') return '❌ ' + cuantos + 'La clave de este aparato no coincide: tus gastos no se están pasando al dashboard. Toca "Cambiar clave" y escribe la del bloc de notas.';
-  if(p.motivo === 'atascado') return '⚠️ ' + cuantos + (p.pend === 1 ? 'Lleva' : 'Llevan') + ' más de una hora esperando. Toca "Probar conexión".';
+  if(p.motivo === 'atascado') return '⚠️ ' + cuantos + (p.pend === 1 ? 'Lleva' : 'Llevan') + ' más de una hora esperando. Último intento: ' + (p.ultimo || 'ninguno todavía') + '. Toca "Probar conexión".';
   if(p.motivo === 'rechazados') return '❌ ' + (p.rechazados === 1 ? '1 gasto no se pudo enviar' : p.rechazados + ' gastos no se pudieron enviar') + '. Error: ' + (p.error || 'desconocido') + '. Toca "Reintentar los rechazados" o avísale a Claude.';
   return '❌ ' + cuantos + 'El servidor los rechazó' + (p.error ? '. Error: ' + p.error : '') + '. Toca "Probar conexión"; si sigue igual, avísale a Claude.';
+}
+function pintarDiagSync(){
+  const d = document.getElementById('syncDiag');
+  if(!d) return;
+  const ult = leerSyncUltimo();
+  if(!ult){ d.textContent = 'Último intento: ninguno todavía. Enviados hoy: ' + leerEnviadosHoy() + '.'; return; }
+  const min = Math.max(0, Math.round((Date.now() - ult.cuando) / 60000));
+  d.textContent = 'Último intento: hace ' + min + ' min — ' + ult.resultado + '. Enviados hoy: ' + leerEnviadosHoy() + '.';
 }
 let syncEstadoOcupado = false; // mientras un botón está mostrando su propio avance
 function pintarAvisoSync(){
   const p = problemaSync();
   const badge = document.getElementById('gearAlertBadge');
   if(badge) badge.style.display = p ? '' : 'none';
+  pintarDiagSync();
   if(syncEstadoOcupado) return;
   const el = document.getElementById('syncEstado');
   if(!el) return;
   if(p){ el.textContent = textoProblemaSync(p); el.className = 'sync-estado mal'; return; }
+  const ult = leerSyncUltimo();
+  const quedan = loadSheetsQueue().length;
+  if(quedan > 0 && ult && ult.resultado === 'ok' && Date.now() - ult.cuando < SYNC_AVANZANDO_MS){
+    el.textContent = 'Enviando… quedan ' + quedan;
+    el.className = 'sync-estado';
+    return;
+  }
   const est = leerSyncEstado();
   if(est.ok && est.cuando){
     el.textContent = '✅ Tus gastos están llegando al dashboard. Último envío confirmado: ' +
