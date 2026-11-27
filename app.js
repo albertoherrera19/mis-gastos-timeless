@@ -856,6 +856,41 @@ function queueDeleteForSheets(id){
 
 let sheetsFlushing = false;
 
+// Ítems que el servidor rechazó (no son error de clave). Se apartan para no
+// trabar la cola; el usuario puede devolverlos a la cola desde ⚙️.
+const SYNC_RECHAZADOS_KEY = 'timeless_sync_rechazados';
+const SYNC_RECHAZADOS_MAX = 300;
+function loadRechazados(){
+  try{ const r = JSON.parse(localStorage.getItem(SYNC_RECHAZADOS_KEY)); return Array.isArray(r) ? r : []; }
+  catch(e){ return []; }
+}
+function saveRechazados(r){
+  try{ localStorage.setItem(SYNC_RECHAZADOS_KEY, JSON.stringify(r)); }catch(e){}
+}
+function agregarRechazado(item, error){
+  const r = loadRechazados();
+  r.push(Object.assign({}, item, {error: error, cuando: Date.now()}));
+  saveRechazados(r.slice(-SYNC_RECHAZADOS_MAX));
+}
+// Devuelve los rechazados al FINAL de la cola, sin _intentos, y reintenta.
+function reintentarRechazados(){
+  const r = loadRechazados();
+  if(r.length === 0) return 0;
+  const q = loadSheetsQueue();
+  r.forEach(x => {
+    const it = Object.assign({}, x);
+    delete it.error; delete it.cuando; delete it._intentos;
+    it._qid = newQueueId();
+    q.push(it);
+  });
+  saveSheetsQueue(q);
+  saveRechazados([]);
+  guardarSyncEstado({ok: true, cuando: Date.now()});
+  pintarAvisoSync();
+  flushSheetsQueue();
+  return r.length;
+}
+
 // 17-oct-2026: ANTES esto iba con mode:'no-cors'. Una respuesta opaca SIEMPRE
 // cae en .then(), aunque el servidor haya rechazado el envío, así que el gasto
 // se borraba de la cola igual y se perdía para siempre sin un solo aviso. Pasó
@@ -880,17 +915,51 @@ function flushSheetsQueue(){
     let resp = null;
     try{ resp = JSON.parse(txt); }catch(e){}
     sheetsFlushing = false;
-    if(resp && resp.ok){
-      const rest = loadSheetsQueue().filter(x=> (x._qid || x.id) !== (item._qid || item.id));
-      saveSheetsQueue(rest);
-      marcarSyncOk();
-      if(rest.length > 0) flushSheetsQueue(); // sigue con el resto de pendientes
+    const quitarItem = () => saveSheetsQueue(loadSheetsQueue().filter(x=> (x._qid || x.id) !== (item._qid || item.id)));
+    const seguir = () => {
+      if(loadSheetsQueue().length > 0) flushSheetsQueue(); // sigue con el resto de pendientes
       else pintarAvisoSync();
+    };
+    if(resp && resp.ok){
+      quitarItem();
+      marcarSyncOk();
+      seguir();
       return;
     }
-    // Rechazado: NO se borra de la cola. Se queda esperando a que se arregle
-    // la clave (o lo que sea) y se reintenta solo en el próximo arranque.
-    marcarSyncError(resp && resp.error === 'clave' ? 'clave' : 'rechazo');
+    // Borrar un gasto que nunca llegó al Sheets: ya "no está", que es lo que se quería.
+    if(resp && item.type === 'gastoEliminar' && resp.error === 'No existe ese ID'){
+      quitarItem();
+      marcarSyncOk();
+      seguir();
+      return;
+    }
+    // Clave mala: NO se saca nada de la cola; se detiene hasta que se arregle la clave.
+    if(resp && resp.error === 'clave'){
+      marcarSyncError('clave', 'clave');
+      return;
+    }
+    // Respuesta que no es JSON (p.ej. página de error de Google): puede ser un fallo
+    // temporal. Se cuenta por ítem y recién al 3er fallo va a rechazados.
+    if(!resp){
+      const intentos = (item._intentos || 0) + 1;
+      if(intentos < 3){
+        saveSheetsQueue(loadSheetsQueue().map(x => (x._qid || x.id) === (item._qid || item.id) ? Object.assign({}, x, {_intentos: intentos}) : x));
+        pintarAvisoSync(); // se reintenta en el próximo envío; no se sigue con los demás
+        return;
+      }
+      quitarItem();
+      agregarRechazado(item, 'respuesta no válida: ' + String(txt || '').slice(0, 150));
+      marcarSyncError('rechazo', 'respuesta no válida: ' + String(txt || '').slice(0, 150));
+      seguir();
+      return;
+    }
+    // Rechazo "de verdad" del servidor: un solo ítem malo NO debe trabar toda la cola.
+    // Se aparta a la lista de rechazados (se pueden reintentar desde ⚙️) y se continúa.
+    quitarItem();
+    const err = resp.error ? String(resp.error) : 'respuesta sin ok: ' + String(txt || '').slice(0, 150);
+    agregarRechazado(item, err);
+    marcarSyncError('rechazo', err);
+    seguir();
   }).catch(()=>{
     sheetsFlushing = false; // sin internet: queda pendiente para el próximo intento
     pintarAvisoSync();
@@ -919,8 +988,8 @@ function marcarSyncOk(){
   guardarSyncEstado({ok: true, cuando: Date.now()});
   pintarAvisoSync();
 }
-function marcarSyncError(motivo){
-  guardarSyncEstado({ok: false, motivo: motivo, cuando: Date.now()});
+function marcarSyncError(motivo, texto){
+  guardarSyncEstado({ok: false, motivo: motivo, error: texto || '', cuando: Date.now()});
   pintarAvisoSync();
 }
 // El id de cola lleva la hora en que se encoló: "q_<ms>_<azar>".
@@ -937,7 +1006,10 @@ function problemaSync(){
   const q = loadSheetsQueue();
   const pend = q.filter(x => !x.type || x.type === 'gastoEliminar').length;
   const est = leerSyncEstado();
-  if(est.ok === false) return {motivo: est.motivo || 'rechazo', pend: pend};
+  const rech = loadRechazados();
+  if(est.ok === false && est.motivo === 'clave') return {motivo: 'clave', pend: pend, error: est.error || ''};
+  if(rech.length > 0) return {motivo: 'rechazados', pend: pend, rechazados: rech.length, error: rech[rech.length-1].error || ''};
+  if(est.ok === false) return {motivo: est.motivo || 'rechazo', pend: pend, error: est.error || ''};
   const vieja = colaMasViejaMs(q);
   if(pend > 0 && vieja && Date.now() - vieja > SYNC_ATASCADO_MS) return {motivo: 'atascado', pend: pend};
   return null;
@@ -946,7 +1018,8 @@ function textoProblemaSync(p){
   const cuantos = p.pend > 0 ? (p.pend === 1 ? '1 gasto no ha llegado' : p.pend + ' gastos no han llegado') + ' al dashboard. ' : '';
   if(p.motivo === 'clave') return '❌ ' + cuantos + 'La clave de este aparato no coincide: tus gastos no se están pasando al dashboard. Toca "Cambiar clave" y escribe la del bloc de notas.';
   if(p.motivo === 'atascado') return '⚠️ ' + cuantos + (p.pend === 1 ? 'Lleva' : 'Llevan') + ' más de una hora esperando. Toca "Probar conexión".';
-  return '❌ ' + cuantos + 'El servidor los rechazó. Toca "Probar conexión"; si sigue igual, avísale a Claude.';
+  if(p.motivo === 'rechazados') return '❌ ' + (p.rechazados === 1 ? '1 gasto no se pudo enviar' : p.rechazados + ' gastos no se pudieron enviar') + '. Error: ' + (p.error || 'desconocido') + '. Toca "Reintentar los rechazados" o avísale a Claude.';
+  return '❌ ' + cuantos + 'El servidor los rechazó' + (p.error ? '. Error: ' + p.error : '') + '. Toca "Probar conexión"; si sigue igual, avísale a Claude.';
 }
 let syncEstadoOcupado = false; // mientras un botón está mostrando su propio avance
 function pintarAvisoSync(){
@@ -5846,11 +5919,42 @@ function probarYMostrar(){
   });
 }
 
+function seguirEnvioCola(total){
+  syncEstadoOcupado = true;
+  syncEstadoPintar('Enviando ' + total + ' gastos... no cierres la app.', '');
+  const inicio = Date.now();
+  const tic = setInterval(() => {
+    const quedan = loadSheetsQueue().length;
+    const est = leerSyncEstado();
+    const rech = loadRechazados().length;
+    if(quedan === 0){
+      clearInterval(tic); syncEstadoOcupado = false;
+      if(rech > 0) syncEstadoPintar('Se terminó de enviar, pero ' + rech + ' no se pudieron enviar. Error: ' + (loadRechazados().slice(-1)[0].error || '') + '. Avísale a Claude.', 'mal');
+      else syncEstadoPintar('✅ Listo: llegaron los ' + total + ' gastos al dashboard.', 'ok');
+      pintarAvisoSync();
+    } else if(est.ok === false && est.motivo === 'clave'){
+      clearInterval(tic); syncEstadoOcupado = false;
+      syncEstadoPintar('❌ Se cortó con ' + quedan + ' sin enviar (la clave no coincide). Avísale a Claude.', 'mal');
+    } else if(Date.now() - inicio > 180000){
+      clearInterval(tic); syncEstadoOcupado = false;
+      syncEstadoPintar('Van ' + Math.max(0, total - quedan) + ' de ' + total + '. Los demás se siguen enviando solos la próxima vez que abras la app.', '');
+    } else {
+      syncEstadoPintar('Enviando... ' + Math.max(0, total - quedan) + ' de ' + total + '. No cierres la app.', '');
+    }
+  }, 1000);
+}
+
 (function(){
   const bProbar = document.getElementById('syncProbarBtn');
   const bClave = document.getElementById('syncClaveBtn');
   const bReenviar = document.getElementById('syncReenviarBtn');
   if(bProbar) bProbar.addEventListener('click', probarYMostrar);
+  const bRech = document.getElementById('syncRechazadosBtn');
+  if(bRech) bRech.addEventListener('click', () => {
+    const n = reintentarRechazados();
+    if(n === 0){ syncEstadoPintar('No hay rechazados para reintentar.', 'ok'); return; }
+    seguirEnvioCola(loadSheetsQueue().length || n);
+  });
 
   if(bClave) bClave.addEventListener('click', () => {
     const v = prompt('Escribe la clave de Timeless (la del bloc de notas):', '');
@@ -5867,28 +5971,15 @@ function probarYMostrar(){
       if(res !== 'ok') return;
       marcarSyncOk(); // borra un error viejo para que no corte el envío al toque
       const n = reenviarGastosDesde(desde);
-      if(n === 0){ syncEstadoPintar('No hay gastos desde esa fecha para reenviar.', 'ok'); return; }
-      syncEstadoOcupado = true;
-      syncEstadoPintar('Enviando ' + n + ' gastos... no cierres la app.', '');
-      const total = n;
-      const inicio = Date.now();
-      const tic = setInterval(() => {
-        const quedan = loadSheetsQueue().length;
-        const est = leerSyncEstado();
-        if(quedan === 0){
-          clearInterval(tic); syncEstadoOcupado = false;
-          syncEstadoPintar('✅ Listo: llegaron los ' + total + ' gastos al dashboard.', 'ok');
-          pintarAvisoSync();
-        } else if(est.ok === false){
-          clearInterval(tic); syncEstadoOcupado = false;
-          syncEstadoPintar('❌ Se cortó con ' + quedan + ' sin enviar (' + (est.motivo === 'clave' ? 'la clave no coincide' : 'el servidor los rechazó') + '). Avísale a Claude.', 'mal');
-        } else if(Date.now() - inicio > 180000){
-          clearInterval(tic); syncEstadoOcupado = false;
-          syncEstadoPintar('Van ' + (total - quedan) + ' de ' + total + '. Los demás se siguen enviando solos la próxima vez que abras la app.', '');
-        } else {
-          syncEstadoPintar('Enviando... ' + (total - quedan) + ' de ' + total + '. No cierres la app.', '');
-        }
-      }, 1000);
+      let total = n;
+      if(n === 0){
+        const enCola = loadSheetsQueue().length;
+        if(enCola === 0){ syncEstadoPintar('No hay gastos desde esa fecha para reenviar.', 'ok'); return; }
+        total = enCola;
+        syncEstadoPintar('Hay ' + enCola + ' esperando en la cola; enviándolos...', '');
+        flushSheetsQueue();
+      }
+      seguirEnvioCola(total);
     });
   });
 })();
