@@ -833,25 +833,31 @@ function queueForSheets(exp){
   if(!sheetsSyncEnabled()) return;
   const cat = catById(exp.category);
   const q = loadSheetsQueue();
-  q.push({
+  const item = {
     _qid: newQueueId(),
     id: exp.id,
     date: exp.date,
     amount: exp.amount,
     category: cat ? cat.name : exp.category,
     note: exp.note || ''
-  });
+  };
+  q.push(item);
   saveSheetsQueue(q);
+  const habiaEnVuelo = sheetsFlushing; // si ya había una petición, este ítem no espera su turno
   flushSheetsQueue();
+  if(habiaEnVuelo) sheetsAdelantar(item);
 }
 
 // Encola el borrado de un gasto en Sheets (mismo webhook, type 'gastoEliminar').
 function queueDeleteForSheets(id){
   if(!sheetsSyncEnabled()) return;
   const q = loadSheetsQueue();
-  q.push({ _qid: newQueueId(), type: 'gastoEliminar', id: id });
+  const item = { _qid: newQueueId(), type: 'gastoEliminar', id: id };
+  q.push(item);
   saveSheetsQueue(q);
+  const habiaEnVuelo = sheetsFlushing;
   flushSheetsQueue();
+  if(habiaEnVuelo) sheetsAdelantar(item);
 }
 
 let sheetsFlushing = false;
@@ -945,6 +951,134 @@ function programarReintentoSync(){
   sheetsReintentoTimer = setTimeout(() => { sheetsReintentoTimer = null; flushSheetsQueue(); }, ms);
 }
 
+// --- Envío en paralelo + keepalive (1-dic-2026) ---
+// Caso real: gasto A en vuelo, B encolado 3 s después, app cerrada: B esperó su turno
+// y iOS congeló la app (llegó 4 h después). Ahora un ítem nuevo sale de inmediato en
+// su propia petición, y al pasar a segundo plano se disparan hasta 3 pendientes.
+// keepalive deja terminar la petición aunque la página se cierre; si la respuesta no
+// se lee, el ítem sigue en la cola y se reenvía al abrir (el servidor hace upsert por id).
+const SYNC_KEEPALIVE_MAX_CHARS = 60000;
+const SYNC_HIDDEN_MAX = 3;
+const sheetsEnVuelo = new Set(); // _qid (o id) de ítems con petición en curso
+
+function claveItemSheets(x){ return x._qid || x.id; }
+
+// Envía UN ítem y maneja la respuesta. Devuelve una promesa que SIEMPRE resuelve con:
+// 'ok' | 'rechazo' | 'clave' | 'reintento' | 'red' | 'obsoleto'
+// opts.token: si se pasa, la respuesta se ignora cuando sheetsFlushToken ya cambió.
+function enviarItemSheets(item, opts){
+  opts = opts || {};
+  const miToken = opts.token;
+  const clave = claveItemSheets(item);
+  sheetsEnVuelo.add(clave);
+  let status = '?';
+  let agotado = false;
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = setTimeout(() => { agotado = true; if(ctrl) ctrl.abort(); }, SYNC_FETCH_TIMEOUT_MS);
+  const body = cuerpoApi(item);
+  const fo = {
+    method: 'POST',
+    headers: {'Content-Type': 'text/plain;charset=utf-8'},
+    body: body
+  };
+  if(String(body).length <= SYNC_KEEPALIVE_MAX_CHARS) fo.keepalive = true;
+  if(ctrl) fo.signal = ctrl.signal;
+  const obsoleto = () => miToken !== undefined && miToken !== sheetsFlushToken;
+  return fetch(SHEETS_WEBHOOK_URL, fo).then(r => { status = r.status; return r.text(); }).then(txt => {
+    clearTimeout(timer);
+    sheetsEnVuelo.delete(clave);
+    if(obsoleto()) return 'obsoleto';
+    let resp = null;
+    try{ resp = JSON.parse(txt); }catch(e){}
+    const quitarItem = () => saveSheetsQueue(loadSheetsQueue().filter(x=> claveItemSheets(x) !== clave));
+    if(resp && resp.ok){
+      quitarItem();
+      registrarIntentoSync('ok');
+      marcarSyncOk();
+      return 'ok';
+    }
+    // Borrar un gasto que nunca llegó al Sheets: ya "no está", que es lo que se quería.
+    if(resp && item.type === 'gastoEliminar' && resp.error === 'No existe ese ID'){
+      quitarItem();
+      registrarIntentoSync('ok');
+      marcarSyncOk();
+      return 'ok';
+    }
+    // Clave mala: NO se saca nada de la cola; se detiene hasta que se arregle la clave.
+    if(resp && resp.error === 'clave'){
+      registrarIntentoSync('clave no coincide');
+      marcarSyncError('clave', 'clave');
+      return 'clave';
+    }
+    // Respuesta que no es JSON (p.ej. página de error de Google): puede ser un fallo
+    // temporal. Se cuenta por ítem y recién al 3er fallo va a rechazados.
+    if(!resp){
+      registrarIntentoSync('respuesta no válida (HTTP ' + status + ')');
+      const intentos = (item._intentos || 0) + 1;
+      if(intentos < 3){
+        saveSheetsQueue(loadSheetsQueue().map(x => claveItemSheets(x) === clave ? Object.assign({}, x, {_intentos: intentos}) : x));
+        pintarAvisoSync();
+        programarReintentoSync();
+        return 'reintento';
+      }
+      quitarItem();
+      agregarRechazado(item, 'respuesta no válida: ' + String(txt || '').slice(0, 150));
+      marcarSyncError('rechazo', 'respuesta no válida: ' + String(txt || '').slice(0, 150));
+      return 'rechazo';
+    }
+    // Rechazo "de verdad" del servidor: un solo ítem malo NO debe trabar toda la cola.
+    quitarItem();
+    const err = resp.error ? String(resp.error) : 'respuesta sin ok: ' + String(txt || '').slice(0, 150);
+    registrarIntentoSync('rechazado: ' + err);
+    agregarRechazado(item, err);
+    marcarSyncError('rechazo', err);
+    return 'rechazo';
+  }).catch(e => {
+    clearTimeout(timer);
+    sheetsEnVuelo.delete(clave);
+    if(obsoleto()) return 'obsoleto';
+    registrarIntentoSync(agotado ? 'tiempo agotado (30 s)' : 'error de red: ' + ((e && e.message) || e));
+    pintarAvisoSync();
+    programarReintentoSync(); // el gasto sigue en la cola; se reintenta solo mientras la app esté abierta
+    return 'red';
+  });
+}
+
+// Después de un envío paralelo: si no hay flush en marcha, sigue con lo pendiente.
+function despuesDeEnvioParalelo(res){
+  if(res === 'obsoleto' || res === 'clave' || res === 'red' || res === 'reintento') return;
+  if(sheetsFlushing) return; // el flush en curso seguirá solo al terminar
+  if(loadSheetsQueue().length > 0) setTimeout(flushSheetsQueue, SYNC_PAUSA_MS);
+  else pintarAvisoSync();
+}
+
+// ¿Se puede mandar ya este ítem recién encolado sin invertir el orden?
+// No si hay otro ítem en la cola con el mismo id de gasto.
+function sheetsAdelantar(item){
+  if(!sheetsSyncEnabled()) return;
+  if(typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const k = claveItemSheets(item);
+  if(sheetsEnVuelo.has(k)) return;
+  const otros = loadSheetsQueue().filter(x => claveItemSheets(x) !== k && x.id === item.id);
+  if(otros.length > 0) return;
+  enviarItemSheets(item).then(despuesDeEnvioParalelo);
+}
+
+// Al ocultar la app: dispara hasta 3 pendientes (no en vuelo) en paralelo.
+function sheetsEnviarAlOcultar(){
+  if(!sheetsSyncEnabled()) return;
+  if(typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const vistos = new Set();
+  let n = 0;
+  loadSheetsQueue().forEach(x => {
+    const antes = vistos.has(x.id);
+    vistos.add(x.id);
+    if(antes || n >= SYNC_HIDDEN_MAX || sheetsEnVuelo.has(claveItemSheets(x))) return;
+    n++;
+    enviarItemSheets(x).then(despuesDeEnvioParalelo);
+  });
+}
+
 function flushSheetsQueue(){
   if(!sheetsSyncEnabled()) return;
   if(sheetsFlushing){
@@ -956,90 +1090,28 @@ function flushSheetsQueue(){
   const q = loadSheetsQueue();
   if(q.length === 0){ pintarAvisoSync(); return; }
   if(typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  // Primer ítem que no esté en vuelo ni tenga en vuelo otro del mismo gasto.
+  const idsEnVuelo = new Set(q.filter(x => sheetsEnVuelo.has(claveItemSheets(x))).map(x => x.id));
+  const item = q.find(x => !sheetsEnVuelo.has(claveItemSheets(x)) && !idsEnVuelo.has(x.id));
+  if(!item) return; // todo en vuelo: al terminar, cada envío retoma el flush
   sheetsFlushing = true;
   sheetsFlushDesde = Date.now();
   const miToken = ++sheetsFlushToken;
-  const item = q[0];
-  let status = '?';
-  let agotado = false;
-  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  const timer = setTimeout(() => { agotado = true; if(ctrl) ctrl.abort(); }, SYNC_FETCH_TIMEOUT_MS);
-  const opts = {
-    method: 'POST',
-    headers: {'Content-Type': 'text/plain;charset=utf-8'},
-    body: cuerpoApi(item)
-  };
-  if(ctrl) opts.signal = ctrl.signal;
-  fetch(SHEETS_WEBHOOK_URL, opts).then(r => { status = r.status; return r.text(); }).then(txt => {
-    clearTimeout(timer);
-    if(miToken !== sheetsFlushToken) return;
-    let resp = null;
-    try{ resp = JSON.parse(txt); }catch(e){}
+  enviarItemSheets(item, {token: miToken}).then(res => {
+    if(res === 'obsoleto') return;
     sheetsFlushing = false;
-    const quitarItem = () => saveSheetsQueue(loadSheetsQueue().filter(x=> (x._qid || x.id) !== (item._qid || item.id)));
-    const seguir = () => {
+    if(res === 'ok' || res === 'rechazo'){
       if(loadSheetsQueue().length > 0) setTimeout(flushSheetsQueue, SYNC_PAUSA_MS); // pausa: nada de ráfagas
       else pintarAvisoSync();
-    };
-    if(resp && resp.ok){
-      quitarItem();
-      registrarIntentoSync('ok');
-      marcarSyncOk();
-      seguir();
-      return;
     }
-    // Borrar un gasto que nunca llegó al Sheets: ya "no está", que es lo que se quería.
-    if(resp && item.type === 'gastoEliminar' && resp.error === 'No existe ese ID'){
-      quitarItem();
-      registrarIntentoSync('ok');
-      marcarSyncOk();
-      seguir();
-      return;
-    }
-    // Clave mala: NO se saca nada de la cola; se detiene hasta que se arregle la clave.
-    if(resp && resp.error === 'clave'){
-      registrarIntentoSync('clave no coincide');
-      marcarSyncError('clave', 'clave');
-      return;
-    }
-    // Respuesta que no es JSON (p.ej. página de error de Google): puede ser un fallo
-    // temporal. Se cuenta por ítem y recién al 3er fallo va a rechazados.
-    if(!resp){
-      registrarIntentoSync('respuesta no válida (HTTP ' + status + ')');
-      const intentos = (item._intentos || 0) + 1;
-      if(intentos < 3){
-        saveSheetsQueue(loadSheetsQueue().map(x => (x._qid || x.id) === (item._qid || item.id) ? Object.assign({}, x, {_intentos: intentos}) : x));
-        pintarAvisoSync();
-        programarReintentoSync();
-        return;
-      }
-      quitarItem();
-      agregarRechazado(item, 'respuesta no válida: ' + String(txt || '').slice(0, 150));
-      marcarSyncError('rechazo', 'respuesta no válida: ' + String(txt || '').slice(0, 150));
-      seguir();
-      return;
-    }
-    // Rechazo "de verdad" del servidor: un solo ítem malo NO debe trabar toda la cola.
-    // Se aparta a la lista de rechazados (se pueden reintentar desde ⚙️) y se continúa.
-    quitarItem();
-    const err = resp.error ? String(resp.error) : 'respuesta sin ok: ' + String(txt || '').slice(0, 150);
-    registrarIntentoSync('rechazado: ' + err);
-    agregarRechazado(item, err);
-    marcarSyncError('rechazo', err);
-    seguir();
-  }).catch(e => {
-    clearTimeout(timer);
-    if(miToken !== sheetsFlushToken) return;
-    sheetsFlushing = false;
-    registrarIntentoSync(agotado ? 'tiempo agotado (30 s)' : 'error de red: ' + ((e && e.message) || e));
-    pintarAvisoSync();
-    programarReintentoSync(); // el gasto sigue en la cola; se reintenta solo mientras la app esté abierta
   });
 }
 
 window.addEventListener('pageshow', () => { flushSheetsQueue(); });
+window.addEventListener('pagehide', () => { sheetsEnviarAlOcultar(); });
 document.addEventListener('visibilitychange', () => {
   if(document.visibilityState === 'visible') flushSheetsQueue();
+  else if(document.visibilityState === 'hidden') sheetsEnviarAlOcultar();
 });
 
 /* ---------- Aviso de "tus gastos no están llegando" ----------
