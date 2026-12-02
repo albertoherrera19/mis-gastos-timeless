@@ -878,6 +878,30 @@ function agregarRechazado(item, error){
   r.push(Object.assign({}, item, {error: error, cuando: Date.now()}));
   saveRechazados(r.slice(-SYNC_RECHAZADOS_MAX));
 }
+// Errores pasajeros del servidor (otro proceso tenía el candado, cuota, timeout).
+const SYNC_OCUPADO_MAX = 30;
+function esErrorTransitorioServidor(texto){
+  const t = String(texto == null ? '' : texto).toLowerCase();
+  return ['candado', 'lock timeout', 'obtain lock', 'holding the lock', 'service invoked too many times',
+    'demasiadas veces', 'timed out', 'tiempo de espera', 'try again later'].some(k => t.indexOf(k) !== -1);
+}
+// Rescate: los rechazados cuyo error fue pasajero vuelven solos al FINAL de la cola
+// (sin _intentos ni _ocupado). Los demás se quedan. Devuelve cuántos rescató.
+function rescatarRechazadosTransitorios(){
+  const r = loadRechazados();
+  const buenos = r.filter(x => esErrorTransitorioServidor(x.error));
+  if(buenos.length === 0) return 0;
+  const q = loadSheetsQueue();
+  buenos.forEach(x => {
+    const it = Object.assign({}, x);
+    delete it.error; delete it.cuando; delete it._intentos; delete it._ocupado;
+    it._qid = newQueueId();
+    q.push(it);
+  });
+  saveSheetsQueue(q);
+  saveRechazados(r.filter(x => !esErrorTransitorioServidor(x.error)));
+  return buenos.length;
+}
 // Devuelve los rechazados al FINAL de la cola, sin _intentos, y reintenta.
 function reintentarRechazados(){
   const r = loadRechazados();
@@ -885,7 +909,7 @@ function reintentarRechazados(){
   const q = loadSheetsQueue();
   r.forEach(x => {
     const it = Object.assign({}, x);
-    delete it.error; delete it.cuando; delete it._intentos;
+    delete it.error; delete it.cuando; delete it._intentos; delete it._ocupado;
     it._qid = newQueueId();
     q.push(it);
   });
@@ -995,6 +1019,7 @@ function enviarItemSheets(item, opts){
       quitarItem();
       registrarIntentoSync('ok');
       marcarSyncOk();
+      rescatarRechazadosTransitorios();
       return 'ok';
     }
     // Borrar un gasto que nunca llegó al Sheets: ya "no está", que es lo que se quería.
@@ -1002,6 +1027,7 @@ function enviarItemSheets(item, opts){
       quitarItem();
       registrarIntentoSync('ok');
       marcarSyncOk();
+      rescatarRechazadosTransitorios();
       return 'ok';
     }
     // Clave mala: NO se saca nada de la cola; se detiene hasta que se arregle la clave.
@@ -1026,6 +1052,18 @@ function enviarItemSheets(item, opts){
       marcarSyncError('rechazo', 'respuesta no válida: ' + String(txt || '').slice(0, 150));
       return 'rechazo';
     }
+    // Error PASAJERO del servidor (candado ocupado, cuota, timeout): el ítem se queda en la
+    // cola y se reintenta solo con espera creciente; sin "!" rojo. A los 30 seguidos se rinde.
+    if(resp.error && esErrorTransitorioServidor(resp.error)){
+      const ocupado = (item._ocupado || 0) + 1;
+      if(ocupado < SYNC_OCUPADO_MAX){
+        registrarIntentoSync('servidor ocupado (se reintenta solo)');
+        saveSheetsQueue(loadSheetsQueue().map(x => claveItemSheets(x) === clave ? Object.assign({}, x, {_ocupado: ocupado}) : x));
+        pintarAvisoSync();
+        programarReintentoSync();
+        return 'ocupado';
+      }
+    }
     // Rechazo "de verdad" del servidor: un solo ítem malo NO debe trabar toda la cola.
     quitarItem();
     const err = resp.error ? String(resp.error) : 'respuesta sin ok: ' + String(txt || '').slice(0, 150);
@@ -1046,7 +1084,7 @@ function enviarItemSheets(item, opts){
 
 // Después de un envío paralelo: si no hay flush en marcha, sigue con lo pendiente.
 function despuesDeEnvioParalelo(res){
-  if(res === 'obsoleto' || res === 'clave' || res === 'red' || res === 'reintento') return;
+  if(res === 'obsoleto' || res === 'clave' || res === 'red' || res === 'reintento' || res === 'ocupado') return;
   if(sheetsFlushing) return; // el flush en curso seguirá solo al terminar
   if(loadSheetsQueue().length > 0) setTimeout(flushSheetsQueue, SYNC_PAUSA_MS);
   else pintarAvisoSync();
@@ -1107,6 +1145,10 @@ function flushSheetsQueue(){
   });
 }
 
+// Al arrancar: los rechazados por error pasajero vuelven solos a la cola.
+setTimeout(() => {
+  if(rescatarRechazadosTransitorios() > 0){ pintarAvisoSync(); flushSheetsQueue(); }
+}, 0);
 window.addEventListener('pageshow', () => { flushSheetsQueue(); });
 window.addEventListener('pagehide', () => { sheetsEnviarAlOcultar(); });
 document.addEventListener('visibilitychange', () => {
