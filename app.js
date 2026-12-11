@@ -1152,6 +1152,8 @@ setTimeout(() => {
 window.addEventListener('pageshow', () => { flushSheetsQueue(); });
 window.addEventListener('pagehide', () => { sheetsEnviarAlOcultar(); });
 document.addEventListener('visibilitychange', () => {
+  // Al volver a la app puede haber cambiado el día: que el tramo del límite se actualice solo.
+  if(document.visibilityState === 'visible' && typeof renderRangeGoalBars === 'function') renderRangeGoalBars();
   if(document.visibilityState === 'visible') flushSheetsQueue();
   else if(document.visibilityState === 'hidden') sheetsEnviarAlOcultar();
 });
@@ -3530,7 +3532,9 @@ function renderRangeGoalBars(){
       const resto = rangeGoal.amount - spent;
       const diasQuedan = diasHastaFin(rangeGoal.to);
       let izq;
-      const periodoAct = rgPeriods(rangeGoal).find(p=> p.estado === 'en curso') || null;
+      const todosPer = rgPeriods(rangeGoal);
+      // El tramo que corre hoy; si el rango aún no empezó, el primero (así también se ve por tramos).
+      const periodoAct = todosPer.find(p=> p.estado === 'en curso') || todosPer.find(p=> p.estado === 'pendiente') || null;
       // Con periodos cortos, de entrada la pantalla principal muestra SOLO el
       // periodo en el que estás (hoy es 17 → "16 al 20"); el botón ⇄ cambia a ver
       // el rango completo. Cuánto sobró o te pasaste en cada periodo está en ✎.
@@ -3548,19 +3552,16 @@ function renderRangeGoalBars(){
           antTxt = ' (' + (periodoAct.arrastre > 0 ? '+' : '−') + 'S/ ' + fmt(Math.abs(periodoAct.arrastre)) + ' del anterior)';
         }
       }
-      if(rgMirrorShowRemaining && verPeriodo){
-        const tramo = periodoAct.resto >= 0
-          ? '💵 Hasta el ' + rgDayLabel(periodoAct.to) + ': quedan S/ ' + fmt(periodoAct.resto) + antTxt
-          : '⚠️ Hasta el ' + rgDayLabel(periodoAct.to) + ': te pasaste S/ ' + fmt(Math.abs(periodoAct.resto)) + antTxt;
-        izq = tramo + (resto >= 0 ? ' · total S/ ' + fmt(resto) : ' · total pasado S/ ' + fmt(Math.abs(resto)));
+      if(verPeriodo && !rgMirrorShowRemaining){
+        // De frente: hasta qué día, cuánto queda y de cuánto es ese tramo.
+        const cuando = periodoAct.estado === 'pendiente' ? 'Del ' + rgDayLabel(periodoAct.from) + ' al ' + rgDayLabel(periodoAct.to) : 'Hasta el ' + rgDayLabel(periodoAct.to);
+        izq = periodoAct.resto >= 0
+          ? '💵 ' + cuando + ': te quedan S/ ' + fmt(periodoAct.resto) + ' de S/ ' + fmt(periodoAct.permitido) + antTxt
+          : '⚠️ ' + cuando + ': te pasaste S/ ' + fmt(Math.abs(periodoAct.resto)) + ' (límite S/ ' + fmt(periodoAct.permitido) + ')' + antTxt;
       } else if(rgMirrorShowRemaining){
         izq = resto >= 0
           ? '💵 Te quedan S/ ' + fmt(resto) + (diasQuedan > 0 ? ' · S/ ' + fmt(resto / diasQuedan) + '/día' : '')
           : '⚠️ Te pasaste S/ ' + fmt(Math.abs(resto));
-      } else if(verPeriodo){
-        izq = '▶️ ' + dia2(periodoAct.from) + '–' + dia2(periodoAct.to) + (gName ? ' · ' + gName : '') +
-          ': S/ ' + fmt(periodoAct.gastado) + ' de S/ ' + fmt(periodoAct.permitido) + ' · ' +
-          (periodoAct.resto >= 0 ? 'te sobran S/ ' + fmt(periodoAct.resto) : 'te pasaste S/ ' + fmt(Math.abs(periodoAct.resto))) + antTxt;
       } else {
         izq = '📅 ' + fromLbl + '–' + toLbl + (gName ? ' · ' + gName : '') +
               ': S/ ' + fmt(spent) + ' de S/ ' + fmt(rangeGoal.amount);
