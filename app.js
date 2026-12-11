@@ -3795,9 +3795,18 @@ function rgGoalForBlocks(){
     carrySobra: rgDraftCarrySobra, carryExceso: rgDraftCarryExceso});
 }
 // Guarda al toque (solo si el límite ya existe; si no, queda de borrador y se guarda al crearlo).
+function rgResetView(){ rgMirrorView = 'periodo'; saveRangeView(); }
 function persistRgBlocks(){
   if(!rangeGoal) return;
-  rangeGoal.blocks = rgCleanBlocks(rgDraftBlocks, rangeGoal.from, rangeGoal.to);
+  const limpio = rgCleanBlocks(rgDraftBlocks, rangeGoal.from, rangeGoal.to);
+  const fuera = rgDraftBlocks.length - limpio.length;
+  rangeGoal.blocks = limpio;
+  if(fuera > 0){
+    rgDraftBlocks = limpio.map(b=> ({to: b.to, amount: b.amount}));
+    showToast(fuera + (fuera === 1 ? ' periodo no era válido' : ' periodos no eran válidos') + ' y se quitó');
+    renderRgBlocks();
+  }
+  rgResetView(); // la barrita principal vuelve a mostrar el periodo actual
   rangeGoal.carrySobra = rgDraftCarrySobra;
   rangeGoal.carryExceso = rgDraftCarryExceso;
   delete rangeGoal.carry;
@@ -3814,7 +3823,13 @@ function renderRgBlocks(){
   const eff = rgEffRange();
   if(!eff){ block.style.display = 'none'; list.innerHTML = ''; return; }
   block.style.display = 'block';
+  const antes = rgDraftBlocks.length;
   rgDraftBlocks = rgCleanBlocks(rgDraftBlocks, eff.from, eff.to);
+  if(rgDraftBlocks.length < antes && block.dataset.shown === '1'){
+    showToast('Un periodo quedó fuera de las fechas y se quitó');
+    if(rangeGoal) persistRgBlocks();
+  }
+  block.dataset.shown = '1';
   list.innerHTML = '';
   if(rgDraftBlocks.length){
     rgDraftBlocks.forEach((b, i)=>{
@@ -3840,7 +3855,8 @@ function renderRgBlocks(){
         const otros = rgDraftBlocks.filter((x, j)=> j !== i).map(x=> x.to);
         if(!rgFechaValida(v) || v < eff.from || v >= eff.to || otros.indexOf(v) !== -1){
           toInp.value = rgDraftBlocks[i].to;
-          showToast('Esa fecha no sirve: debe estar dentro del rango, antes del último día, y no repetirse');
+          if(v === eff.to) showToast('No hace falta: el último periodo ya llega solo hasta el ' + rgDayLabel(eff.to).replace(/\.$/, '') + '.');
+          else showToast('Esa fecha no sirve: debe estar dentro del rango, antes del último día, y no repetirse');
           return;
         }
         rgDraftBlocks[i].to = v;
@@ -3849,6 +3865,11 @@ function renderRgBlocks(){
         rgDraftBlocks = ordenado;
         persistRgBlocks();
         if(cambioOrden) renderRgBlocks(); else renderRgBlockStats();
+      });
+      amtInp.addEventListener('input', ()=>{
+        rgDraftBlocks[i].amount = Math.max(0, parseFloat(amtInp.value) || 0);
+        persistRgBlocks();
+        renderRgBlockStats();
       });
       amtInp.addEventListener('change', ()=>{
         const v = Math.max(0, parseFloat(amtInp.value) || 0);
@@ -3869,6 +3890,7 @@ function renderRgBlocks(){
     last.innerHTML =
       '<div class="rg-block-head"><span class="rg-block-label"></span></div>' +
       '<div class="rg-block-auto"></div>' +
+      '<div class="rg-block-hint" style="font-size:12px;opacity:.7;margin:2px 0 4px">Este se arma solo con lo que queda hasta el ' + rgDayLabel(eff.to).replace(/\.$/, '') + '; no hace falta agregarlo.</div>' +
       '<div class="rg-block-stat"></div>' +
       '<div class="ms-track"><div class="ms-fill"></div></div>';
     list.appendChild(last);
@@ -3958,7 +3980,7 @@ document.getElementById('rgBlockAdd').addEventListener('click', ()=>{
   const bl = rgCleanBlocks(rgDraftBlocks, eff.from, eff.to);
   const ultimoDesde = bl.length ? addDaysStr(bl[bl.length - 1].to, 1) : eff.from;
   const dias = daysBetweenStr(ultimoDesde, eff.to) + 1;
-  if(dias < 2){ showToast('No quedan días para dividir'); return; }
+  if(dias < 2){ showToast('No hace falta: el último periodo ya llega solo hasta el ' + rgDayLabel(eff.to).replace(/\.$/, '') + '.'); return; }
   const mitad = Math.floor(dias / 2);
   const nuevoHasta = addDaysStr(ultimoDesde, mitad - 1);
   const repartido = bl.reduce((s, b)=> s + b.amount, 0);
@@ -3995,6 +4017,10 @@ function openRangeGoalPage(){
   renderRangeGoal();
 }
 function closeRangeGoalPage(){
+  // Dispara el 'change' de un campo a medio editar y guarda lo que se ve.
+  if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  if(rangeGoal) persistRgBlocks();
+  renderRangeGoalBars();
   const page = document.getElementById('rangeGoalPage');
   page.classList.remove('open');
   page.setAttribute('aria-hidden', 'true');
@@ -4011,11 +4037,27 @@ document.getElementById('rangeBarToggle').addEventListener('click', toggleRangeB
 document.getElementById('rgHiddenBtn').addEventListener('click', toggleRangeBarHidden);
 document.getElementById('rgBack').addEventListener('click', closeRangeGoalPage);
 // Al cambiar las fechas, refresca la lista de gastos del rango en vivo.
-function rgFechasCambiaron(){ renderRgExpList(); renderRgBlocks(); }
+function rgAplicarCampos(){
+  // Con el límite ya guardado, cambiar fechas o monto se guarda al toque para que
+  // los periodos de ✎ y los de la pantalla principal usen el mismo rango.
+  if(!rangeGoal) return false;
+  const from = document.getElementById('rgFrom').value;
+  const to = document.getElementById('rgTo').value;
+  const amount = parseFloat(document.getElementById('rgAmount').value);
+  if(!from || !to || !(amount > 0) || from > to) return false;
+  if(from === rangeGoal.from && to === rangeGoal.to && amount === rangeGoal.amount) return false;
+  rangeGoal.from = from; rangeGoal.to = to; rangeGoal.amount = amount;
+  persistRgBlocks();
+  return true;
+}
+function rgFechasCambiaron(){ rgAplicarCampos(); renderRgExpList(); renderRgBlocks(); }
 document.getElementById('rgFrom').addEventListener('change', rgFechasCambiaron);
 document.getElementById('rgTo').addEventListener('change', rgFechasCambiaron);
 // Sin límite guardado todavía, el último periodo se recalcula mientras se escribe el monto.
-document.getElementById('rgAmount').addEventListener('input', ()=>{ if(!rangeGoal) renderRgBlockStats(); });
+document.getElementById('rgAmount').addEventListener('input', ()=>{
+  if(!rangeGoal) renderRgBlockStats();
+  else if(rgAplicarCampos()) renderRgBlockStats();
+});
 document.getElementById('rgSave').addEventListener('click', ()=>{
   const from = document.getElementById('rgFrom').value;
   const to = document.getElementById('rgTo').value;
@@ -4033,6 +4075,7 @@ document.getElementById('rgSave').addEventListener('click', ()=>{
   rgDraftBlocks = rangeGoal.blocks.map(b=> ({to: b.to, amount: b.amount}));
   if(periodosFuera > 0) showToast(periodosFuera + (periodosFuera === 1 ? ' periodo quedó fuera' : ' periodos quedaron fuera') + ' de las nuevas fechas y se quitó');
   rgDraftExcluded = new Set(excluded);
+  rgResetView();
   saveRangeGoal();
   renderRangeGoal();
 });
