@@ -1,6 +1,6 @@
 // Service worker básico: cachea los archivos para uso offline tras la primera visita.
 const CACHE_PREFIX = 'mis-gastos-personal-';
-const CACHE = CACHE_PREFIX + 'v89';
+const CACHE = CACHE_PREFIX + 'v90';
 const ASSETS = [
   './',
   './index.html',
@@ -46,11 +46,13 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   event.respondWith(
-    caches.match(event.request).then((cached) => {
+    // Una apertura con ?gasto=1&... (atajo del iPhone) es la misma página: se ignora la
+    // query para servir index.html desde la caché también sin internet.
+    caches.match(event.request, event.request.mode === 'navigate' ? { ignoreSearch: true } : undefined).then((cached) => {
       if (cached) return cached;
       return fetch(event.request).then((response) => {
         // Solo cacheamos respuestas válidas del mismo origen.
-        if (response && response.status === 200 && response.type === 'basic') {
+        if (response && response.status === 200 && response.type === 'basic' && !(event.request.mode === 'navigate' && event.request.url.indexOf('?') !== -1)) {
           const copy = response.clone();
           caches.open(CACHE).then((cache) => cache.put(event.request, copy));
         }

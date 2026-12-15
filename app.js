@@ -63,6 +63,9 @@ const RANGE_GOAL_KEY = 'timeless_range_goal'; // meta puntual de gasto entre dos
 const FREQ_NOTE_KEY = 'timeless_freq_notes'; // notas frecuentes por categoría, para llenar la Nota de un toque
 const RANGE_VIEW_KEY = 'timeless_range_view'; // vista de la barrita del límite con periodos: 'periodo' (por defecto) o 'rango'
 const RANGE_REMAINING_KEY = 'timeless_range_show_remaining'; // la barrita muestra "cuánto te queda" en vez de "gastado de total" ('1' = sí)
+const RANGE_BUTTONS_KEY = 'timeless_range_buttons'; // qué botones salen en la barrita: {eye, view, edit}
+const RANGE_ADV_OPEN_KEY = 'timeless_range_adv_open'; // "Ajustes adicionales" del límite (abierto por defecto; '0' = plegado)
+const ATAJO_DONE_KEY = 'timeless_atajo_procesados'; // marcas (t) / firmas de gastos que ya entraron por el atajo del iPhone
 const RANGE_BAR_HIDDEN_KEY = 'timeless_range_bar_hidden'; // barrita del límite por rango oculta en la pantalla principal
 const CONTEXT_LAST_SYNC_KEY = 'timeless_context_last_sync'; // último envío completo del contexto a Sheets (transitorio)
 // En la app PERSONAL se pre-crean los grupos "Timeless" y "Personal".
@@ -274,7 +277,7 @@ document.getElementById('gearBtn').addEventListener('click', ()=>{
 // ---------- Respaldo de datos: exportar / importar ----------
 // Descarga/restaura gastos, categorías personalizadas y preferencias.
 // No incluye la cola de sincronización a Sheets (es solo un estado transitorio).
-const BACKUP_KEYS = [STORAGE_KEY, THEME_KEY, CUSTOM_CAT_KEY, ACCENT_THEME_KEY, CAT_COLOR_KEY, EYEBROW_KEY, BUDGET_KEY, GROUPS_KEY, RECURRING_KEY, GENERAL_BUDGET_KEY, GROUP_BUDGET_KEY, MONTH_BUDGET_KEY, REMINDERS_KEY, CAT_OVERRIDE_KEY, DELETED_BASE_KEY, SHOW_CAT_COMPARE_KEY, CASHBACK_KEY, CASHBACK_EXCLUDE_KEY, AVOIDABLE_KEY, CAT_ORDER_KEY, SIM_AUTO_AVOID_KEY, AVOIDABLE_EXCEPT_KEY, RANGE_GOAL_KEY, FREQ_NOTE_KEY, RANGE_BAR_HIDDEN_KEY, RANGE_VIEW_KEY, RANGE_REMAINING_KEY];
+const BACKUP_KEYS = [STORAGE_KEY, THEME_KEY, CUSTOM_CAT_KEY, ACCENT_THEME_KEY, CAT_COLOR_KEY, EYEBROW_KEY, BUDGET_KEY, GROUPS_KEY, RECURRING_KEY, GENERAL_BUDGET_KEY, GROUP_BUDGET_KEY, MONTH_BUDGET_KEY, REMINDERS_KEY, CAT_OVERRIDE_KEY, DELETED_BASE_KEY, SHOW_CAT_COMPARE_KEY, CASHBACK_KEY, CASHBACK_EXCLUDE_KEY, AVOIDABLE_KEY, CAT_ORDER_KEY, SIM_AUTO_AVOID_KEY, AVOIDABLE_EXCEPT_KEY, RANGE_GOAL_KEY, FREQ_NOTE_KEY, RANGE_BAR_HIDDEN_KEY, RANGE_VIEW_KEY, RANGE_REMAINING_KEY, RANGE_BUTTONS_KEY, RANGE_ADV_OPEN_KEY];
 
 function exportBackup(){
   const data = {};
@@ -3536,9 +3539,8 @@ function renderRangeGoalBars(){
       const statusTxt = over ? 'Superado (S/ ' + fmt(spent - rangeGoal.amount) + ' de más)' : Math.round(pct) + '%';
       mtBar.style.display = 'block';
       mtBar.className = 'cd-budget-bar mt-range-bar show ' + state;
-      // Tocar CUALQUIER parte de la barrita abre la pantalla del límite (✎). Ahí
-      // están los interruptores de cómo se ve (ocultarla, solo periodo actual,
-      // "cuánto me queda"), así un toque sin querer ya no cambia nada.
+      // Solo los botones de la barrita (👁 ⇄ ✎, ver "Botones en la barrita" en ⚙️) hacen
+      // algo al tocarlos; el resto no, así un toque sin querer ya no cambia nada.
       const resto = rangeGoal.amount - spent;
       const diasQuedan = diasHastaFin(rangeGoal.to);
       let izq;
@@ -3584,8 +3586,9 @@ function renderRangeGoalBars(){
       mtBar.className = 'cd-budget-bar mt-range-bar show ' + estadoMostrado;
       mtBar.innerHTML =
         '<div class="bb-label"><span class="bb-left">' + izq + '</span>' +
-        '<span class="bb-status bb-edit">✎ ' + statusMostrado + '</span></div>' +
+        '<span class="bb-status">' + statusMostrado + '</span>' + botonesBarraHtml(!!periodoAct) + '</div>' +
         '<div class="bb-track"><div class="bb-fill" style="width:' + pctMostrado + '%"></div></div>';
+      enlazarBotonesBarra(mtBar);
     }
   }
 }
@@ -3597,6 +3600,82 @@ function diasHastaFin(toStr){
   if(fin < hoy) return 0;
   return Math.max(1, Math.ceil((fin - hoy) / 86400000));
 }
+// Botones de la barrita (👁 ocultar/mostrar, ⇄ periodo/rango, ✎ editar). El resto de
+// la barrita no hace nada al tocarla (evita toques sin querer); si no hay lápiz,
+// tocar la barrita abre la edición para que siempre haya forma de entrar.
+let rgButtons = {eye: true, view: false, edit: true};
+function loadRangeButtons(){
+  rgButtons = {eye: true, view: false, edit: true};
+  try{
+    const v = JSON.parse(localStorage.getItem(RANGE_BUTTONS_KEY));
+    if(v && typeof v === 'object'){
+      ['eye','view','edit'].forEach(k=>{ if(typeof v[k] === 'boolean') rgButtons[k] = v[k]; });
+    }
+  }catch(e){}
+}
+function saveRangeButtons(){
+  try{ localStorage.setItem(RANGE_BUTTONS_KEY, JSON.stringify(rgButtons)); }catch(e){}
+}
+function botonesBarraHtml(hayPeriodos){
+  let h = '';
+  if(rgButtons.view && hayPeriodos){
+    h += '<button type="button" class="bb-btn bb-view" aria-label="Cambiar entre el periodo actual y el rango completo" title="' +
+      (rgMirrorView === 'periodo' ? 'Ver el rango completo' : 'Ver solo el periodo actual') + '">⇄</button>';
+  }
+  if(rgButtons.eye) h += '<button type="button" class="bb-btn bb-eye" aria-label="Ocultar el límite" title="Ocultar el límite">👁</button>';
+  if(rgButtons.edit) h += '<button type="button" class="bb-btn bb-pencil" aria-label="Editar el límite" title="Editar el límite">✎</button>';
+  return h ? '<span class="bb-btns">' + h + '</span>' : '';
+}
+function enlazarBotonesBarra(cont){
+  const on = (sel, fn)=>{
+    const b = cont.querySelector(sel);
+    if(b) b.addEventListener('click', e=>{ e.stopPropagation(); fn(); });
+  };
+  on('.bb-eye', toggleRangeBarHidden);
+  on('.bb-pencil', openRangeGoalPage);
+  on('.bb-view', ()=>{
+    rgMirrorView = rgMirrorView === 'periodo' ? 'rango' : 'periodo';
+    saveRangeView();
+    renderRangeGoalBars();
+    renderRgViewSwitches();
+  });
+}
+function renderRangeButtonChecks(){
+  [['rbEye','eye'],['rbView','view'],['rbEdit','edit']].forEach(([id,k])=>{
+    const el = document.getElementById(id);
+    if(el) el.checked = !!rgButtons[k];
+  });
+}
+// Tocar la barrita en sí: solo abre la edición si no hay lápiz (o si aún no hay límite).
+document.getElementById('mtRangeGoalBar').addEventListener('click', ()=>{
+  if(!rangeGoal || !rgButtons.edit) openRangeGoalPage();
+});
+[['rbEye','eye'],['rbView','view'],['rbEdit','edit']].forEach(([id,k])=>{
+  document.getElementById(id).addEventListener('change', e=>{
+    rgButtons[k] = !!e.target.checked;
+    saveRangeButtons();
+    renderRangeGoalBars();
+  });
+});
+// "Ajustes adicionales" de la pantalla del límite: plegable, abierto por defecto.
+let rgAdvOpen = true;
+function loadRangeAdvOpen(){
+  try{ rgAdvOpen = localStorage.getItem(RANGE_ADV_OPEN_KEY) !== '0'; }catch(e){ rgAdvOpen = true; }
+}
+function renderRgAdv(){
+  const body = document.getElementById('rgAdvBody');
+  if(!body) return;
+  body.classList.toggle('closed', !rgAdvOpen);
+  document.getElementById('rgAdvArrow').textContent = rgAdvOpen ? '▾' : '▸';
+  document.getElementById('rgAdvHead').setAttribute('aria-expanded', rgAdvOpen ? 'true' : 'false');
+}
+document.getElementById('rgAdvHead').addEventListener('click', ()=>{
+  rgAdvOpen = !rgAdvOpen;
+  try{
+    if(rgAdvOpen) localStorage.removeItem(RANGE_ADV_OPEN_KEY); else localStorage.setItem(RANGE_ADV_OPEN_KEY, '0');
+  }catch(e){}
+  renderRgAdv();
+});
 // "Mostrar cuánto me queda" (en vez de "gastado de total"): ahora es un
 // interruptor dentro de la pantalla del límite y se guarda.
 let rgMirrorShowRemaining = true;
@@ -4029,11 +4108,11 @@ function closeRangeGoalPage(){
   page.style.zIndex = '';
   unlockBg();
 }
-// Tocar CUALQUIER parte de la barrita abre la pantalla de edición del límite.
-document.getElementById('mtRangeGoalBar').addEventListener('click', openRangeGoalPage);
 document.getElementById('rangeBarToggle').addEventListener('click', ()=>{ toggleRangeBarHidden(); });
-// El 🙈 (barrita oculta) también abre la pantalla de edición, donde se vuelve a prender.
-document.getElementById('rgHiddenBtn').addEventListener('click', openRangeGoalPage);
+// El 🙈 (barrita oculta): con el ojo activado la vuelve a mostrar; si no, abre la edición, donde se prende.
+document.getElementById('rgHiddenBtn').addEventListener('click', ()=>{
+  if(rgButtons.eye) toggleRangeBarHidden(); else openRangeGoalPage();
+});
 document.getElementById('rgSwShowBar').addEventListener('click', ()=>{ toggleRangeBarHidden(); });
 document.getElementById('rgSwPeriodo').addEventListener('click', ()=>{
   rgMirrorView = rgMirrorView === 'periodo' ? 'rango' : 'periodo';
@@ -5728,14 +5807,20 @@ function renderMsCats(rows){
       : 'S/ ' + fmt(r.spent) + ' gastados';
     return '<div class="ms-row" data-cat="' + r.id + '">' +
       '<div class="ms-row-head"><span>' + r.icon + '</span>' +
-      '<span class="ms-row-name">' + r.name + '</span>' + derecha + '</div>' +
+      '<span class="ms-row-name">' + r.name + '</span>' + derecha +
+      (r.limit != null && r.resto < 0 ? '<button type="button" class="ms-cover-btn" data-cat="' + r.id + '" aria-label="Cubrir lo que te pasaste en ' + r.name + '">Cubrir</button>' : '') + '</div>' +
       '<div class="ms-row-amts">' + montos + '</div>' +
       '<div class="ms-track"><div class="ms-fill ' + estado + '" style="width:' + Math.min(pct, 100) + '%"></div></div>' +
     '</div>';
-  }).join('');
+  }).join('') + '<button type="button" class="ms-move-link" id="msMoveLink">Mover presupuesto entre categorías</button>';
   box.querySelectorAll('.ms-row').forEach(row=>{
     row.addEventListener('click', ()=> msOpenCat(row.getAttribute('data-cat')));
   });
+  box.querySelectorAll('.ms-cover-btn').forEach(b=> b.addEventListener('click', e=>{
+    e.stopPropagation(); // no abre el detalle de la categoría
+    openCubrir(b.getAttribute('data-cat'));
+  }));
+  document.getElementById('msMoveLink').addEventListener('click', ()=> openCubrir(null));
 }
 // Abrir la categoría desde el resumen. El detalle se abre ENCIMA del resumen,
 // así que al volver con ← se queda en el resumen y no salta a la pantalla
@@ -5935,6 +6020,75 @@ function renderMsAlertBadge(){
   b.style.display = msBalanceChecks(viewYear, viewMonth).length ? '' : 'none';
 }
 
+// Contexto de un mes/alcance para calcular el margen y el ritmo de cada categoría.
+function cqCtx(year, month, g, raisedId){
+  return {year: year, month: month, cb: categoryBudgets[budgetMonthKey(year, month)] || {},
+          d: msDays(year, month), fx: msFixedByCat(year, month),
+          lista: yearMonthExpenses(year, month, g ? g.id : null), raised: raisedId || null};
+}
+// Una categoría con su tope, gastado, fijos que faltan, cierre proyectado y margen duro
+// (tope − gastado − fijos). Sirve también para una sin tope (limit 0).
+function cqCatInfo(id, ctx){
+  const c = catById(id) || {icon:'🗂️', name:'Otros'};
+  const spentList = ctx.lista.filter(e=> e.category === id);
+  const spent = spentList.reduce((s,e)=> s + e.amount, 0);
+  const suelto = spentList.filter(e=> !ctx.fx.pagadosIds[e.id]).reduce((s,e)=> s + e.amount, 0);
+  const fijos = ctx.fx.pendByCat[id] || 0;
+  const d = ctx.d;
+  const porDia = d.corridos > 0 ? suelto / d.corridos : 0;
+  const proy = spent + (d.enCurso ? porDia * Math.max(0, d.total - d.corridos) : 0) + fijos;
+  const limit = ctx.cb[id] > 0 ? ctx.cb[id] : 0;
+  return {id: id, icon: c.icon, name: c.name, limit: limit, spent: spent, fijos: fijos, proy: proy,
+          margen: Math.max(0, limit - spent - fijos), raised: id === ctx.raised};
+}
+// Margen "a su ritmo": lo que sobra del tope si sigue gastando como hasta ahora.
+function cqMargenRitmo(c){ return Math.max(0, c.limit - Math.max(c.spent + c.fijos, c.proy)); }
+// Reparte `falta` soles entre varias categorías en proporción a su margen (devuelve {id: baja}).
+// Primero usa solo el margen a su ritmo; si no alcanza, el margen duro (puede quedar en ámbar).
+function cqReparto(filasTodas, falta){
+  const baja = {};
+  const set = (c, v)=>{
+    v = Math.max(0, Math.min(isFinite(v) ? v : 0, c.margen));
+    v = Math.round(v * 100) / 100;
+    if(v > 0) baja[c.id] = v; else delete baja[c.id];
+  };
+  const total = ()=> Object.keys(baja).reduce((s,k)=> s + baja[k], 0);
+  const falta0 = Math.round(falta * 100) / 100;
+  falta = falta0;
+  if(falta <= 0.005) return baja;
+  const filas = filasTodas.filter(c=> c.margen >= 1);
+  const pasadas = [
+    c=> Math.min(c.margen, cqMargenRitmo(c)),
+    c=> c.margen - (baja[c.id] || 0)
+  ];
+  pasadas.forEach(capFn=>{
+    if(falta <= 0.005) return;
+    const caps = filas.map(c=> ({c: c, cap: Math.floor(capFn(c) + 0.0001)})).filter(x=> x.cap >= 1);
+    const tot = caps.reduce((s,x)=> s + x.cap, 0);
+    if(tot <= 0) return;
+    const quiero = Math.min(falta, tot);
+    // Proporcional al margen en soles enteros; lo que sobra por redondeo va de a 1 sol
+    // a las de más margen y la última se ajusta para que la suma dé exacta.
+    caps.forEach(x=>{ x.dar = Math.min(x.cap, Math.floor(quiero * x.cap / tot)); });
+    let resto = Math.round((quiero - caps.reduce((s,x)=> s + x.dar, 0)) * 100) / 100;
+    const orden = caps.slice().sort((a,b)=> b.cap - a.cap);
+    for(let guard = 0; resto > 0.004 && guard < 1000; guard++){
+      let hecho = false;
+      for(const x of orden){
+        if(resto <= 0.004) break;
+        const hueco = x.cap - x.dar;
+        if(hueco <= 0) continue;
+        const paso = Math.min(1, resto, hueco);
+        x.dar += paso; resto = Math.round((resto - paso) * 100) / 100; hecho = true;
+      }
+      if(!hecho) break;
+    }
+    caps.forEach(x=>{ set(x.c, (baja[x.c.id] || 0) + x.dar); });
+    falta = Math.round((falta0 - total()) * 100) / 100;
+  });
+  return baja;
+}
+
 let cq = null; // estado del panel Cuadrar
 function openCuadrar(scope){
   const year = msYear, month = msMonth;
@@ -5947,18 +6101,8 @@ function openCuadrar(scope){
   const d = msDays(year, month);
   const fx = msFixedByCat(year, month);
   const raised = (lastRaisedCat && lastRaisedCat.year === year && lastRaisedCat.month === month) ? lastRaisedCat.id : null;
-  const lista = yearMonthExpenses(year, month, g ? g.id : null);
-  const cats = Object.keys(cb).filter(id=> cb[id] > 0 && (!g || g.cats.indexOf(id) !== -1)).map(id=>{
-    const c = catById(id) || {icon:'🗂️', name:'Otros'};
-    const spentList = lista.filter(e=> e.category === id);
-    const spent = spentList.reduce((s,e)=> s + e.amount, 0);
-    const suelto = spentList.filter(e=> !fx.pagadosIds[e.id]).reduce((s,e)=> s + e.amount, 0);
-    const fijos = fx.pendByCat[id] || 0;
-    const porDia = d.corridos > 0 ? suelto / d.corridos : 0;
-    const proy = spent + (d.enCurso ? porDia * Math.max(0, d.total - d.corridos) : 0) + fijos;
-    return {id: id, icon: c.icon, name: c.name, limit: cb[id], spent: spent, fijos: fijos, proy: proy,
-            margen: Math.max(0, cb[id] - spent - fijos), raised: id === raised};
-  });
+  const ctx = cqCtx(year, month, g, raised);
+  const cats = Object.keys(cb).filter(id=> cb[id] > 0 && (!g || g.cats.indexOf(id) !== -1)).map(id=> cqCatInfo(id, ctx));
   const suma = cats.reduce((s,c)=> s + c.limit, 0);
   cq = {scope: scope, year: year, month: month, nombre: g ? g.name : 'general', limit: limit, suma: suma,
         cats: cats, baja: {}, subir: 0, enCurso: d.enCurso};
@@ -5984,42 +6128,7 @@ function cqSetBaja(id, v){
 }
 function cqSugerir(){
   // Reparte SOLO lo que falta (Z = suma − bajas − presupuesto), nunca más.
-  cq.baja = {};
-  let falta = cq.suma - (cq.limit + cq.subir);
-  if(falta <= 0.005){ renderCuadrar(); return; }
-  falta = Math.round(falta * 100) / 100;
-  const filas = cq.filas.filter(c=> c.margen >= 1);
-  // Pasada 1: margen a su ritmo = tope − max(gastado + fijos, cierre proyectado) (sin ámbar).
-  // Pasada 2 (solo si no alcanza): margen duro = tope − gastado − fijos (puede quedar en ámbar).
-  const pasadas = [
-    c=> Math.min(c.margen, Math.max(0, c.limit - Math.max(c.spent + c.fijos, c.proy))),
-    c=> c.margen - (cq.baja[c.id] || 0)
-  ];
-  pasadas.forEach(capFn=>{
-    if(falta <= 0.005) return;
-    const caps = filas.map(c=> ({c: c, cap: Math.floor(capFn(c) + 0.0001)})).filter(x=> x.cap >= 1);
-    const total = caps.reduce((s,x)=> s + x.cap, 0);
-    if(total <= 0) return;
-    const quiero = Math.min(falta, total);
-    // Proporcional al margen en soles enteros; lo que sobra por redondeo va de a 1 sol
-    // a las de más margen y la última se ajusta para que la suma dé exacta.
-    caps.forEach(x=>{ x.dar = Math.min(x.cap, Math.floor(quiero * x.cap / total)); });
-    let resto = Math.round((quiero - caps.reduce((s,x)=> s + x.dar, 0)) * 100) / 100;
-    const orden = caps.slice().sort((a,b)=> b.cap - a.cap);
-    for(let guard = 0; resto > 0.004 && guard < 1000; guard++){
-      let hecho = false;
-      for(const x of orden){
-        if(resto <= 0.004) break;
-        const hueco = x.cap - x.dar;
-        if(hueco <= 0) continue;
-        const paso = Math.min(1, resto, hueco);
-        x.dar += paso; resto = Math.round((resto - paso) * 100) / 100; hecho = true;
-      }
-      if(!hecho) break;
-    }
-    caps.forEach(x=>{ cqSetBaja(x.c.id, (cq.baja[x.c.id] || 0) + x.dar); });
-    falta = Math.round((cq.suma - cqBajasTotal() - (cq.limit + cq.subir)) * 100) / 100;
-  });
+  cq.baja = cqReparto(cq.filas, cq.suma - (cq.limit + cq.subir));
   renderCuadrar();
 }
 function renderCuadrar(){
@@ -6130,6 +6239,185 @@ function closeCuadrar(){
   cq = null;
 }
 document.getElementById('cuadrarBack').addEventListener('click', closeCuadrar);
+
+/* ---------- Cubrir / mover presupuesto entre categorías (Resumen del mes) ----------
+   Para cuando UNA categoría se pasa de su propio tope (Pasajes 35, gastado 41.50): se
+   le sube el tope y se baja el de otra(s) por el MISMO total, solo ese mes. La suma de
+   los topes no cambia, así que el estado de "Cuadrar" tampoco. */
+let cv = null; // {year, month, g, ctx, target, monto, modo:'una'|'varias', origen, fromOver, justo0}
+function cvEsc(t){ return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;'); }
+function openCubrir(catId){
+  const g = msScope ? catGroups.find(x=>x.id === msScope) : null;
+  const ctx = cqCtx(msYear, msMonth, g, null);
+  cv = {year: msYear, month: msMonth, g: g, ctx: ctx, target: null, monto: 0, modo: 'una', origen: null,
+        fromOver: !!catId, titulo: ''};
+  if(catId){
+    cv.target = catId;
+    const t = cqCatInfo(catId, ctx);
+    cv.monto = Math.round(Math.max(0, t.spent - t.limit) * 100) / 100;
+    cv.titulo = 'Cubrir S/ ' + fmt(cv.monto) + ' de ' + t.name;
+  } else {
+    cv.titulo = 'Mover presupuesto';
+    const ids = cvScopeIds();
+    // Por defecto, la que más se acerca a su tope (o la primera).
+    const infos = ids.map(id=> cqCatInfo(id, ctx)).sort((a,b)=> (b.limit > 0 ? b.spent / b.limit : 0) - (a.limit > 0 ? a.spent / a.limit : 0));
+    cv.target = infos.length ? infos[0].id : null;
+    cv.monto = 0;
+  }
+  cvElegirOrigenPorDefecto();
+  document.getElementById('cubrirTitle').textContent = cv.titulo;
+  const page = document.getElementById('cubrirPage');
+  page.classList.add('open');
+  page.setAttribute('aria-hidden', 'false');
+  bringToFront(page);
+  lockBg();
+  page.scrollTop = 0;
+  renderCubrir();
+}
+// Categorías del alcance (grupo o general) entre las que se puede mover.
+function cvScopeIds(){
+  const cb = cv ? cv.ctx.cb : {};
+  const ids = {};
+  allCategories().forEach(c=>{
+    if(cv.g && cv.g.cats.indexOf(c.id) === -1) return;
+    ids[c.id] = true;
+  });
+  Object.keys(cb).forEach(id=>{ if(cb[id] > 0 && (!cv.g || cv.g.cats.indexOf(id) !== -1)) ids[id] = true; });
+  return Object.keys(ids);
+}
+// Posibles orígenes: las demás con tope, ordenadas por margen a su ritmo.
+function cvFuentes(){
+  const cb = cv.ctx.cb;
+  return Object.keys(cb).filter(id=> cb[id] > 0 && id !== cv.target && (!cv.g || cv.g.cats.indexOf(id) !== -1))
+    .map(id=> cqCatInfo(id, cv.ctx))
+    .sort((a,b)=> cqMargenRitmo(b) - cqMargenRitmo(a) || b.margen - a.margen);
+}
+function cvElegirOrigenPorDefecto(){
+  const f = cvFuentes().filter(c=> c.margen >= 0.005);
+  cv.origen = f.length ? f[0].id : null;
+}
+// Lo que baja cada origen con lo elegido: {id: baja}.
+function cvBajas(fuentes){
+  if(cv.monto <= 0.005) return {};
+  if(cv.modo === 'varias') return cqReparto(fuentes, cv.monto);
+  const f = fuentes.find(c=> c.id === cv.origen);
+  if(!f) return {};
+  const v = Math.round(Math.min(cv.monto, f.margen) * 100) / 100;
+  const out = {}; if(v > 0) out[f.id] = v;
+  return out;
+}
+function renderCubrir(){
+  const box = document.getElementById('cubrirBody');
+  if(!box || !cv) return;
+  const mes = cap(new Date(cv.year, cv.month, 1).toLocaleDateString('es-PE', {month:'long', year:'numeric'}));
+  const t = cv.target ? cqCatInfo(cv.target, cv.ctx) : null;
+  const fuentes = cvFuentes();
+  const bajas = cvBajas(fuentes);
+  const cubierto = Math.round(Object.keys(bajas).reduce((s,k)=> s + bajas[k], 0) * 100) / 100;
+  const falta = Math.round((cv.monto - cubierto) * 100) / 100;
+  document.getElementById('cubrirTitle').textContent = cv.titulo;
+  let html = '<div class="rec-hint">' + mes + ' · solo cambia ese mes. Sube el tope de una categoría y baja el de otra(s) por el mismo total: la suma de tus topes no cambia.</div>';
+  if(!cv.fromOver){
+    html += '<div class="cd-color-title cd-budget-title">Para</div>' +
+      '<select class="cv-sel" id="cvPara">' + cvScopeIds().map(id=>{
+        const c = catById(id) || {icon:'🗂️', name:'Otros'};
+        return '<option value="' + id + '"' + (id === cv.target ? ' selected' : '') + '>' + c.icon + ' ' + cvEsc(c.name) + '</option>';
+      }).join('') + '</select>';
+  }
+  if(!t){ box.innerHTML = html + '<div class="empty">No hay categorías para mover.</div>'; return; }
+  const justo = Math.max(0, t.spent - t.limit);
+  html += '<div class="cq-ctx">' + t.icon + ' <b>' + cvEsc(t.name) + '</b>: ' + (t.limit > 0 ? 'tope S/ ' + fmt(t.limit) : 'sin tope') + ', gastado S/ ' + fmt(t.spent) +
+    (justo > 0.005 ? ' (te pasaste S/ ' + fmt(justo) + ')' : '') +
+    (t.fijos > 0 ? ', fijos que faltan S/ ' + fmt(t.fijos) : '') +
+    (cv.ctx.d.enCurso ? '; con su ritmo cerraría en S/ ' + fmt(t.proy) : '') + '.</div>';
+  // Botones rápidos: redondear el NUEVO tope de esa categoría.
+  const base = t.limit + justo;
+  const opts = [];
+  const add = (v, txt)=>{
+    v = Math.round(v * 100) / 100;
+    if(v <= 0.005 || opts.some(o=> Math.abs(o.v - v) < 0.005)) return;
+    opts.push({v: v, t: txt});
+  };
+  if(justo > 0.005) add(justo, 'Lo justo +S/ ' + fmt(justo));
+  [5, 10].forEach(n=>{
+    const nuevo = Math.ceil(base / n - 1e-9) * n;
+    if(nuevo - t.limit > 0.005) add(nuevo - t.limit, 'Tope a S/ ' + fmt(nuevo));
+  });
+  if(cv.ctx.d.enCurso && t.proy > base + 0.005){
+    const nuevo = Math.ceil(t.proy);
+    add(nuevo - t.limit, 'A su ritmo: tope S/ ' + fmt(nuevo));
+  }
+  html += '<div class="cd-color-title cd-budget-title">Monto a mover</div>' +
+    '<div class="cv-inp-row"><span>S/</span><input type="number" id="cvMonto" inputmode="decimal" step="0.5" min="0" placeholder="0" value="' + (cv.monto > 0 ? cv.monto : '') + '">' +
+    '<span class="cq-new">tope: S/ ' + fmt(t.limit) + ' → <b>S/ ' + fmt(t.limit + cv.monto) + '</b></span></div>' +
+    '<div class="cq-quick">' + opts.map(o=>
+      '<button type="button" class="pref-toggle cv-q' + (Math.abs(cv.monto - o.v) < 0.005 ? ' on' : '') + '" data-v="' + o.v + '">' + o.t + '</button>').join('') + '</div>';
+  html += '<div class="cq-title-row"><div class="cd-color-title cd-budget-title">Sacarlo de</div>' +
+    '<button type="button" class="pref-toggle cv-modo' + (cv.modo === 'varias' ? ' on' : '') + '" id="cvModo">Repartir entre varias</button></div>';
+  html += '<div class="cq-cats">' + (fuentes.length ? fuentes.map(c=>{
+    const baja = bajas[c.id] || 0, nuevo = c.limit - baja;
+    const ritmo = cqMargenRitmo(c);
+    const corta = baja > 0 && nuevo < c.proy - 0.005;
+    const sel = cv.modo === 'una' ? (cv.origen === c.id) : baja > 0;
+    const dis = c.margen < 0.005;
+    return '<div class="cv-src' + (sel && !dis ? ' sel' : '') + (corta ? ' warn' : '') + '" data-id="' + c.id + '"' + (dis ? ' style="opacity:.45"' : '') + '>' +
+      (cv.modo === 'una' ? '<input type="radio" name="cvOrigen"' + (sel ? ' checked' : '') + (dis ? ' disabled' : '') + '>' : '') +
+      '<div class="cv-src-main"><div class="cq-cat-head"><span>' + c.icon + ' <b>' + cvEsc(c.name) + '</b></span>' +
+      '<span class="cq-margen">margen S/ ' + fmt(c.margen) + ' · a su ritmo S/ ' + fmt(ritmo) + '</span></div>' +
+      (baja > 0 ? '<div class="cq-new">S/ ' + fmt(c.limit) + ' → <b>S/ ' + fmt(nuevo) + '</b> (−S/ ' + fmt(baja) + ')</div>' : '') +
+      '<div class="cv-ctx">Llevas S/ ' + fmt(c.spent) + ' de S/ ' + fmt(c.limit) + (c.fijos > 0 ? ' (+S/ ' + fmt(c.fijos) + ' de fijos)' : '') +
+      (cv.ctx.d.enCurso ? '; a su ritmo cierra en S/ ' + fmt(c.proy) : '') + '.' +
+      (corta ? ' <span class="cq-warn">ojo: a este ritmo le faltaría</span>' : '') + '</div></div></div>';
+  }).join('') : '<div class="empty">No hay otras categorías con tope de dónde sacar.</div>') + '</div>';
+  html += '<div class="cq-counter ' + (cv.monto > 0.005 && falta <= 0.005 ? 'ok' : 'bad') + '" id="cvCounter">' +
+    (cv.monto <= 0.005 ? 'Pon el monto a mover' : (falta > 0.005 ? 'Faltan S/ ' + fmt(falta) + ' por cubrir (no hay más margen)' : '✅ Cubierto S/ ' + fmt(cubierto))) + '</div>' +
+    '<div class="cq-actions"><button type="button" class="cd-budget-btn" id="cvApply"' + (cv.monto > 0.005 && falta <= 0.005 && cubierto > 0 ? '' : ' disabled') + '>Aplicar</button>' +
+    '<button type="button" class="cd-budget-btn cd-budget-clear" id="cvCancel">Cancelar</button></div>';
+  box.innerHTML = html;
+  const para = document.getElementById('cvPara');
+  if(para) para.addEventListener('change', e=>{ cv.target = e.target.value; cv.monto = 0; cvElegirOrigenPorDefecto(); renderCubrir(); });
+  const inp = document.getElementById('cvMonto');
+  inp.addEventListener('change', e=>{ const v = parseFloat(String(e.target.value).replace(',', '.')); cv.monto = v > 0 ? Math.round(v * 100) / 100 : 0; renderCubrir(); });
+  box.querySelectorAll('.cv-q').forEach(b=> b.addEventListener('click', ()=>{ cv.monto = parseFloat(b.getAttribute('data-v')) || 0; renderCubrir(); }));
+  document.getElementById('cvModo').addEventListener('click', ()=>{ cv.modo = cv.modo === 'una' ? 'varias' : 'una'; renderCubrir(); });
+  box.querySelectorAll('.cv-src').forEach(row=> row.addEventListener('click', ()=>{
+    if(cv.modo !== 'una') return;
+    const c = fuentes.find(x=> x.id === row.getAttribute('data-id'));
+    if(!c || c.margen < 0.005) return;
+    cv.origen = c.id; renderCubrir();
+  }));
+  document.getElementById('cvApply').addEventListener('click', cvAplicar);
+  document.getElementById('cvCancel').addEventListener('click', closeCubrir);
+}
+function cvAplicar(){
+  if(!cv) return;
+  const fuentes = cvFuentes();
+  const bajas = cvBajas(fuentes);
+  const ids = Object.keys(bajas);
+  const cubierto = Math.round(ids.reduce((s,k)=> s + bajas[k], 0) * 100) / 100;
+  if(!cv.target || cubierto <= 0.005 || Math.abs(cubierto - cv.monto) > 0.005) return; // solo mueve si cubre todo el monto
+  const mk = budgetMonthKey(cv.year, cv.month);
+  if(!categoryBudgets[mk]) categoryBudgets[mk] = {};
+  const cb = categoryBudgets[mk];
+  cb[cv.target] = Math.round(((cb[cv.target] || 0) + cubierto) * 100) / 100;
+  ids.forEach(id=>{ cb[id] = Math.max(0, Math.round((cb[id] - bajas[id]) * 100) / 100); });
+  saveCategoryBudgets(); // igual que una edición a mano: guarda y manda syncContext('presupuestos')
+  const t = catById(cv.target) || {name: 'la categoría'};
+  const de = ids.map(id=> (catById(id) || {name: id}).name).join(', ');
+  closeCubrir();
+  renderAll();
+  renderMonthSummary();
+  showToast('S/ ' + fmt(cubierto) + ' pasaron a ' + t.name + ' desde ' + de);
+}
+function closeCubrir(){
+  const page = document.getElementById('cubrirPage');
+  page.classList.remove('open');
+  page.setAttribute('aria-hidden', 'true');
+  page.style.zIndex = '';
+  unlockBg();
+  cv = null;
+}
+document.getElementById('cubrirBack').addEventListener('click', closeCubrir);
 
 /* ---------- Página de Cashback ---------- */
 let cbEditingId = null;
@@ -6319,24 +6607,37 @@ function resolveGastoDate(){
   return new Date().toISOString();
 }
 
+// Alta de un gasto nuevo (la usan el formulario y la puerta del atajo del iPhone):
+// arma el gasto, lo guarda y lo encola para Sheets. Quien la llama hace renderAll().
+function guardarGastoNuevo(o){
+  const gasto = {
+    id: Date.now().toString(),
+    amount: o.amount,
+    category: o.category,
+    note: o.note || '',
+    date: o.date
+  };
+  if(o.groups && o.groups.length) gasto.groups = o.groups.slice();
+  if(isCashbackExemptCategory(o.category)) gasto.stockOnly = !!o.stockOnly;
+  expenses.push(gasto);
+  saveExpenses();
+  queueForSheets(gasto);
+  return gasto;
+}
+
 document.getElementById('saveBtn').addEventListener('click', ()=>{
   const amount = parseFloat(document.getElementById('amountInput').value);
   const note = document.getElementById('noteInput').value.trim();
   if(!(amount>0) || !selectedCat) return;
 
-  const gasto = {
-    id: Date.now().toString(),
+  const gasto = guardarGastoNuevo({
     amount: amount,
     category: selectedCat,
     note: note,
-    date: resolveGastoDate()
-  };
-  if(selectedGroupTags.length) gasto.groups = selectedGroupTags.slice();
-  if(isCashbackExemptCategory(selectedCat)) gasto.stockOnly = (selectedStockOnly === 'product');
-  expenses.push(gasto);
-
-  saveExpenses();
-  queueForSheets(gasto);
+    date: resolveGastoDate(),
+    groups: selectedGroupTags,
+    stockOnly: (selectedStockOnly === 'product')
+  });
 
   if(pendingReminderId){
     const r = reminders.find(x=>x.id === pendingReminderId);
@@ -6390,6 +6691,10 @@ loadRangeGoal();
 loadRangeBarHidden();
 loadRangeView();
 loadRangeRemaining();
+loadRangeButtons();
+loadRangeAdvOpen();
+renderRangeButtonChecks();
+renderRgAdv();
 renderRangeBarToggle();
 loadShowCatCompare();
 document.getElementById('mtCompareToggleBtn').classList.toggle('active', showCatCompare);
@@ -6543,3 +6848,91 @@ if(typeof location !== 'undefined' && location.hash === '#reenviar'){
       : 'Se pusieron ' + n + ' gastos en cola. Deja la app abierta un minuto.\n\nSi la franja roja no desaparece, la clave de este aparato está mal.');
   }, 400);
 }
+
+/* ---------- Puerta de entrada para el atajo del iPhone (app Atajos) ----------
+ * El atajo abre  <app>/?gasto=1&monto=12.50&cat=Pasajes&nota=texto&t=<marca única>
+ * y aquí se guarda el gasto con la fecha de hoy (12:00 local) por la MISMA función que
+ * el formulario (guardarGastoNuevo). Para no duplicar (recargas, el atajo corrido dos
+ * veces) se recuerdan las últimas 50 marcas `t`; sin `t` vale monto+cat+nota dentro de
+ * 2 minutos. Ojo iOS: si el atajo abre la dirección en Safari y no en la app instalada,
+ * el gasto queda en el almacenamiento de Safari (ver ATAJO-IPHONE.md).
+ */
+function normCatTxt(t){
+  return String(t == null ? '' : t).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+function buscarCategoriaTxt(txt){
+  const n = normCatTxt(txt);
+  if(!n) return null;
+  return allCategories().find(c=> normCatTxt(c.id) === n || normCatTxt(c.name) === n) || null;
+}
+function atajoYaProcesado(t, firma){
+  let lista = [];
+  try{ lista = JSON.parse(localStorage.getItem(ATAJO_DONE_KEY)) || []; }catch(e){ lista = []; }
+  if(!Array.isArray(lista)) lista = [];
+  const ahora = Date.now();
+  const k = t ? 't:' + t : 's:' + firma;
+  const visto = lista.some(x=> x && x.k === k && (t ? true : ahora - x.at < 120000));
+  if(!visto){
+    lista.push({k: k, at: ahora});
+    try{ localStorage.setItem(ATAJO_DONE_KEY, JSON.stringify(lista.slice(-50))); }catch(e){}
+  }
+  return visto;
+}
+function procesarAtajoURL(){
+  if(typeof location === 'undefined') return;
+  let q;
+  try{ q = new URLSearchParams(location.search); }catch(e){ return; }
+  if(q.get('gasto') !== '1') return;
+  const limpiar = ()=>{ try{ history.replaceState(null, '', location.pathname + location.hash); }catch(e){} };
+  const montoTxt = String(q.get('monto') || '').trim();
+  const monto = /^\d+([.,]\d+)?$/.test(montoTxt) ? Math.round(parseFloat(montoTxt.replace(',', '.')) * 100) / 100 : NaN;
+  const cat = buscarCategoriaTxt(q.get('cat'));
+  const nota = String(q.get('nota') || '').trim();
+  const t = String(q.get('t') || '').trim();
+  limpiar();
+  if(!(monto > 0) || !cat){
+    // Algo no cuadra: no se guarda nada; se abre el formulario con lo que sí se pudo rellenar.
+    selectedCat = cat ? cat.id : null;
+    document.getElementById('amountInput').value = monto > 0 ? monto : '';
+    document.getElementById('noteInput').value = nota;
+    renderCats();
+    validateForm();
+    window.scrollTo({top: 0});
+    showToast(!cat ? (monto > 0 ? 'Revisa la categoría' : 'Revisa la categoría y el monto') : 'Revisa el monto', 'err');
+    return;
+  }
+  if(atajoYaProcesado(t, monto + '|' + cat.id + '|' + nota)){
+    showToast('Ese gasto del atajo ya estaba guardado');
+    return;
+  }
+  const hoy = new Date();
+  const gasto = guardarGastoNuevo({
+    amount: monto, category: cat.id, note: nota,
+    date: new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate(), 12, 0, 0).toISOString(),
+    stockOnly: false
+  });
+  renderAll();
+  const enSafari = /iPhone|iPad|iPod/.test(navigator.userAgent || '') &&
+    !(navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
+  showUndoToast('✅ Guardado S/ ' + fmt(monto) + ' en ' + cat.name + (enSafari ? ' (en Safari, no en la app)' : ''), ()=>{
+    expenses = expenses.filter(e=> e.id !== gasto.id);
+    saveExpenses();
+    queueDeleteForSheets(gasto.id);
+    renderAll();
+    showToast('Gasto deshecho');
+  });
+}
+document.getElementById('atajoCopyBtn').addEventListener('click', ()=>{
+  const txt = allCategories().map(c=> c.name).join('\n');
+  const ok = ()=> showToast('Copiadas ' + allCategories().length + ' categorías');
+  const viejo = ()=>{
+    const ta = document.createElement('textarea');
+    ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); ok(); }catch(e){ showToast('No se pudo copiar', 'err'); }
+    document.body.removeChild(ta);
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(ok, viejo);
+  else viejo();
+});
+procesarAtajoURL();

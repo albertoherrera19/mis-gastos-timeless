@@ -97,6 +97,25 @@
   <div class="backup-hint">
     <div class="backup-hint-row">Si lo ocultas, la barrita deja de ocupar espacio en la pantalla principal y queda solo un botoncito 🙈 para volver a mostrarla (también lo puedes cambiar dentro de la pantalla del límite, tocando la barrita).</div>
   </div>
+  <div class="pref-row pref-row-col">
+    <span class="pref-label">Botones en la barrita</span>
+    <div class="rb-checks" id="rbChecks">
+      <label class="rb-chk"><input type="checkbox" id="rbEye"> <span>👁 Ojo</span></label>
+      <label class="rb-chk"><input type="checkbox" id="rbView"> <span>⇄ Periodo/rango</span></label>
+      <label class="rb-chk"><input type="checkbox" id="rbEdit"> <span>✎ Editar</span></label>
+    </div>
+  </div>
+  <div class="backup-hint">
+    <div class="backup-hint-row">El resto de la barrita no hace nada al tocarla, para evitar toques sin querer. El ⇄ solo aparece si el límite tiene periodos cortos. Si quitas el ✎, tocar el texto de la barrita abre la edición.</div>
+  </div>
+  <div class="title backup-title">Atajo del iPhone</div>
+  <div class="pref-row">
+    <span class="pref-label">Lista de categorías para el atajo</span>
+    <button class="pref-toggle" id="atajoCopyBtn" type="button">Copiar lista de categorías</button>
+  </div>
+  <div class="backup-hint">
+    <div class="backup-hint-row">Una categoría por línea, para pegarla en el atajo. Las instrucciones para crear el atajo están en el chat.</div>
+  </div>
   <div class="title backup-title">Conexión con el dashboard</div>
   <div class="sync-estado" id="syncEstado">Toca "Probar conexión" para ver si tus gastos están llegando.</div>
   <div id="syncDiag" style="font-size:11px;color:#8a8a8a;margin:4px 0 8px;"></div>
@@ -554,6 +573,15 @@
   <div class="edit-card" id="cuadrarBody"></div>
 </div>
 
+<!-- Cubrir / mover presupuesto entre categorías (resumen del mes) -->
+<div class="cat-detail-page recurring-page" id="cubrirPage" aria-hidden="true" role="dialog">
+  <div class="cd-topbar">
+    <button class="cd-back" id="cubrirBack" aria-label="Volver">←</button>
+    <div class="cd-title"><span class="edit-title" id="cubrirTitle">Cubrir</span></div>
+  </div>
+  <div class="edit-card" id="cubrirBody"></div>
+</div>
+
 <!-- Límite por rango de fechas (página completa, se abre con el lápiz de la barrita) -->
 <div class="cat-detail-page recurring-page" id="rangeGoalPage" aria-hidden="true" role="dialog">
   <div class="cd-topbar">
@@ -577,8 +605,9 @@
       <button class="cd-budget-btn cd-budget-clear" id="rgClear" type="button">Quitar</button>
     </div>
     <div class="rg-view-block" id="rgViewBlock">
-      <div class="cd-color-title cd-budget-title">Cómo se ve en la pantalla principal</div>
-      <div class="rg-exp-hint">Se guardan al instante. La barrita de la pantalla principal solo abre esta pantalla al tocarla.</div>
+      <button type="button" class="rg-adv-head" id="rgAdvHead" aria-expanded="true"><span class="rg-adv-arrow" id="rgAdvArrow">▾</span> <span class="cd-color-title cd-budget-title">Ajustes adicionales</span></button>
+      <div class="rg-adv-body" id="rgAdvBody">
+      <div class="rg-exp-hint">Cómo se ve en la pantalla principal. Se guardan al instante.</div>
       <div class="pref-row rg-view-row">
         <span class="pref-label">Mostrar la barrita en la pantalla principal</span>
         <button type="button" class="pref-toggle" id="rgSwShowBar" aria-pressed="false"></button>
@@ -590,6 +619,7 @@
       <div class="pref-row rg-view-row">
         <span class="pref-label">Mostrar cuánto me queda</span>
         <button type="button" class="pref-toggle" id="rgSwRemaining" aria-pressed="false"></button>
+      </div>
       </div>
     </div>
     <div class="rg-blocks-block" id="rgBlocksBlock" style="display:none">
