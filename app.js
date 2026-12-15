@@ -62,6 +62,7 @@ const AVOIDABLE_EXCEPT_KEY = 'timeless_avoidable_exceptions'; // gastos marcados
 const RANGE_GOAL_KEY = 'timeless_range_goal'; // meta puntual de gasto entre dos fechas (puede cruzar de un mes a otro)
 const FREQ_NOTE_KEY = 'timeless_freq_notes'; // notas frecuentes por categoría, para llenar la Nota de un toque
 const RANGE_VIEW_KEY = 'timeless_range_view'; // vista de la barrita del límite con periodos: 'periodo' (por defecto) o 'rango'
+const RANGE_REMAINING_KEY = 'timeless_range_show_remaining'; // la barrita muestra "cuánto te queda" en vez de "gastado de total" ('1' = sí)
 const RANGE_BAR_HIDDEN_KEY = 'timeless_range_bar_hidden'; // barrita del límite por rango oculta en la pantalla principal
 const CONTEXT_LAST_SYNC_KEY = 'timeless_context_last_sync'; // último envío completo del contexto a Sheets (transitorio)
 // En la app PERSONAL se pre-crean los grupos "Timeless" y "Personal".
@@ -273,7 +274,7 @@ document.getElementById('gearBtn').addEventListener('click', ()=>{
 // ---------- Respaldo de datos: exportar / importar ----------
 // Descarga/restaura gastos, categorías personalizadas y preferencias.
 // No incluye la cola de sincronización a Sheets (es solo un estado transitorio).
-const BACKUP_KEYS = [STORAGE_KEY, THEME_KEY, CUSTOM_CAT_KEY, ACCENT_THEME_KEY, CAT_COLOR_KEY, EYEBROW_KEY, BUDGET_KEY, GROUPS_KEY, RECURRING_KEY, GENERAL_BUDGET_KEY, GROUP_BUDGET_KEY, MONTH_BUDGET_KEY, REMINDERS_KEY, CAT_OVERRIDE_KEY, DELETED_BASE_KEY, SHOW_CAT_COMPARE_KEY, CASHBACK_KEY, CASHBACK_EXCLUDE_KEY, AVOIDABLE_KEY, CAT_ORDER_KEY, SIM_AUTO_AVOID_KEY, AVOIDABLE_EXCEPT_KEY, RANGE_GOAL_KEY, FREQ_NOTE_KEY, RANGE_BAR_HIDDEN_KEY, RANGE_VIEW_KEY];
+const BACKUP_KEYS = [STORAGE_KEY, THEME_KEY, CUSTOM_CAT_KEY, ACCENT_THEME_KEY, CAT_COLOR_KEY, EYEBROW_KEY, BUDGET_KEY, GROUPS_KEY, RECURRING_KEY, GENERAL_BUDGET_KEY, GROUP_BUDGET_KEY, MONTH_BUDGET_KEY, REMINDERS_KEY, CAT_OVERRIDE_KEY, DELETED_BASE_KEY, SHOW_CAT_COMPARE_KEY, CASHBACK_KEY, CASHBACK_EXCLUDE_KEY, AVOIDABLE_KEY, CAT_ORDER_KEY, SIM_AUTO_AVOID_KEY, AVOIDABLE_EXCEPT_KEY, RANGE_GOAL_KEY, FREQ_NOTE_KEY, RANGE_BAR_HIDDEN_KEY, RANGE_VIEW_KEY, RANGE_REMAINING_KEY];
 
 function exportBackup(){
   const data = {};
@@ -1669,6 +1670,7 @@ function renderAll(){
   renderRangeGoalBars(); // solo las barras: los campos del formulario los llena openRangeGoalPage
   renderMonths();
   renderFeed();
+  renderMsAlertBadge();
   syncBgLock(); // red de seguridad: si quedó trabado sin pantalla abierta, se suelta
 }
 
@@ -1893,7 +1895,7 @@ function renderMtCompare(){
     el.textContent = '';
     el.className = 'mt-compare';
   } else if(result.noWindowData){
-    el.textContent = 'Sin gasto en los primeros ' + cutoff + ' días de ' + prevName;
+    el.textContent = 'Sin gasto en ' + (cutoff === 1 ? 'el primer día' : 'los primeros ' + cutoff + ' días') + ' de ' + prevName;
     el.className = 'mt-compare';
   } else {
     el.textContent = (result.up ? '▲' : '▼') + ' ' + Math.abs(Math.round(result.diff)) + '% vs ' + prevName + ' (hasta el día ' + cutoff + ')';
@@ -1901,12 +1903,16 @@ function renderMtCompare(){
   }
 }
 
-// Tope para navegar meses hacia ADELANTE: se puede ver/presupuestar hasta
-// diciembre del año en curso (para eso sirve poder adelantarse de mes). No se
-// habilita año próximo todavía; eso se revisa cuando de verdad llegue diciembre.
-function isMaxViewMonth(year, month){
+// Tope para navegar meses hacia ADELANTE (para presupuestar por adelantado): hasta
+// diciembre del año en curso o, si falta poco para que acabe el año, hasta 2 meses
+// después del mes de hoy (en diciembre se puede llegar a enero y febrero del año
+// siguiente, sin trabarse en diciembre). Se calcula con índice año*12+mes.
+function maxViewIndex(){
   const now = new Date();
-  return year === now.getFullYear() && month === 11;
+  return Math.max(now.getFullYear() * 12 + 11, now.getFullYear() * 12 + now.getMonth() + 2);
+}
+function isMaxViewMonth(year, month){
+  return year * 12 + month >= maxViewIndex();
 }
 
 // Etiqueta y flechas de navegación de mes, al costado de "Mis gastos".
@@ -2720,7 +2726,7 @@ function updateCategoryCompare(catId, monthTotal, year, month){
     el.textContent = '';
     el.className = 'cd-compare';
   } else if(result.noWindowData){
-    el.textContent = 'Sin gasto en los primeros ' + cutoff + ' días de ' + prevName;
+    el.textContent = 'Sin gasto en ' + (cutoff === 1 ? 'el primer día' : 'los primeros ' + cutoff + ' días') + ' de ' + prevName;
     el.className = 'cd-compare';
   } else {
     el.textContent = (result.up ? '▲' : '▼') + ' ' + Math.abs(Math.round(result.diff)) + '% vs ' + prevName + ' (hasta el día ' + cutoff + ')';
@@ -3109,6 +3115,9 @@ function catBudgetOf(catId, year, month){
 }
 function setCatBudget(catId, year, month, v){
   const mk = budgetMonthKey(year, month);
+  // Si el tope sube, se recuerda cuál fue (el panel "Cuadrar" no la ofrece para bajarla).
+  const antes = categoryBudgets[mk] ? categoryBudgets[mk][catId] : undefined;
+  if(v != null && v > (antes || 0)) lastRaisedCat = {id: catId, year: year, month: month};
   if(v == null){
     if(categoryBudgets[mk]) delete categoryBudgets[mk][catId];
   } else {
@@ -3329,6 +3338,7 @@ function toggleRangeBarHidden(){
   saveRangeBarHidden();
   renderRangeBarToggle();
   renderRangeGoalBars();
+  renderRgViewSwitches();
 }
 // Interruptor del cajón de ⚙️ Ajustes (hace lo mismo que el ojo de la barrita).
 function renderRangeBarToggle(){
@@ -3485,8 +3495,7 @@ function renderRangeGoalBars(){
       mtBar.style.display = 'block';
       mtBar.className = 'cd-budget-bar mt-range-bar show';
       mtBar.innerHTML = '<div class="bb-label"><span>📅 Límite por rango de fechas</span>' +
-        '<span class="bb-status">✎ Configurar</span>' + ojoHtml() + '</div>';
-      enlazarOjo(mtBar);
+        '<span class="bb-status">✎ Configurar</span></div>';
     }
     return;
   }
@@ -3527,8 +3536,9 @@ function renderRangeGoalBars(){
       const statusTxt = over ? 'Superado (S/ ' + fmt(spent - rangeGoal.amount) + ' de más)' : Math.round(pct) + '%';
       mtBar.style.display = 'block';
       mtBar.className = 'cd-budget-bar mt-range-bar show ' + state;
-      // Izquierda: tocarla alterna entre el detalle y "cuánto te queda".
-      // Derecha (el "✎ 93%"): esa sí abre la página para editar el límite.
+      // Tocar CUALQUIER parte de la barrita abre la pantalla del límite (✎). Ahí
+      // están los interruptores de cómo se ve (ocultarla, solo periodo actual,
+      // "cuánto me queda"), así un toque sin querer ya no cambia nada.
       const resto = rangeGoal.amount - spent;
       const diasQuedan = diasHastaFin(rangeGoal.to);
       let izq;
@@ -3552,12 +3562,17 @@ function renderRangeGoalBars(){
           antTxt = ' (' + (periodoAct.arrastre > 0 ? '+' : '−') + 'S/ ' + fmt(Math.abs(periodoAct.arrastre)) + ' del anterior)';
         }
       }
-      if(verPeriodo && !rgMirrorShowRemaining){
-        // De frente: hasta qué día, cuánto queda y de cuánto es ese tramo.
+      if(verPeriodo){
+        // Solo el periodo en el que estás: hasta qué día y, según el interruptor,
+        // cuánto te queda o cuánto llevas gastado de ese tramo.
         const cuando = periodoAct.estado === 'pendiente' ? 'Del ' + rgDayLabel(periodoAct.from) + ' al ' + rgDayLabel(periodoAct.to) : 'Hasta el ' + rgDayLabel(periodoAct.to);
-        izq = periodoAct.resto >= 0
-          ? '💵 ' + cuando + ': te quedan S/ ' + fmt(periodoAct.resto) + ' de S/ ' + fmt(periodoAct.permitido) + antTxt
-          : '⚠️ ' + cuando + ': te pasaste S/ ' + fmt(Math.abs(periodoAct.resto)) + ' (límite S/ ' + fmt(periodoAct.permitido) + ')' + antTxt;
+        if(!rgMirrorShowRemaining){
+          izq = '📅 ' + cuando + ': S/ ' + fmt(periodoAct.gastado) + ' de S/ ' + fmt(periodoAct.permitido) + antTxt;
+        } else {
+          izq = periodoAct.resto >= 0
+            ? '💵 ' + cuando + ': te quedan S/ ' + fmt(periodoAct.resto) + ' de S/ ' + fmt(periodoAct.permitido) + antTxt
+            : '⚠️ ' + cuando + ': te pasaste S/ ' + fmt(Math.abs(periodoAct.resto)) + ' (límite S/ ' + fmt(periodoAct.permitido) + ')' + antTxt;
+        }
       } else if(rgMirrorShowRemaining){
         izq = resto >= 0
           ? '💵 Te quedan S/ ' + fmt(resto) + (diasQuedan > 0 ? ' · S/ ' + fmt(resto / diasQuedan) + '/día' : '')
@@ -3569,12 +3584,8 @@ function renderRangeGoalBars(){
       mtBar.className = 'cd-budget-bar mt-range-bar show ' + estadoMostrado;
       mtBar.innerHTML =
         '<div class="bb-label"><span class="bb-left">' + izq + '</span>' +
-        '<span class="bb-status bb-edit" title="Editar el límite">✎ ' + statusMostrado + '</span>' +
-        (periodoAct ? vistaHtml() : '') + ojoHtml() + '</div>' +
+        '<span class="bb-status bb-edit">✎ ' + statusMostrado + '</span></div>' +
         '<div class="bb-track"><div class="bb-fill" style="width:' + pctMostrado + '%"></div></div>';
-      enlazarOjo(mtBar);
-      enlazarEditar(mtBar);
-      enlazarVista(mtBar);
     }
   }
 }
@@ -3586,20 +3597,20 @@ function diasHastaFin(toStr){
   if(fin < hoy) return 0;
   return Math.max(1, Math.ceil((fin - hoy) / 86400000));
 }
-// Alterna el texto de la izquierda de la barrita entre el detalle y lo que queda.
-let rgMirrorShowRemaining = false;
-// El "✎ 93%" es lo ÚNICO que abre la página del límite; el resto de la barrita
-// solo alterna el texto, para no entrar a editar sin querer.
-function enlazarEditar(cont){
-  const btn = cont.querySelector('.bb-edit');
-  if(!btn) return;
-  btn.addEventListener('click', e=>{
-    e.stopPropagation();
-    openRangeGoalPage();
-  });
+// "Mostrar cuánto me queda" (en vez de "gastado de total"): ahora es un
+// interruptor dentro de la pantalla del límite y se guarda.
+let rgMirrorShowRemaining = true;
+function loadRangeRemaining(){
+  try{ rgMirrorShowRemaining = localStorage.getItem(RANGE_REMAINING_KEY) !== '0'; } // sin clave = prendido
+  catch(e){ rgMirrorShowRemaining = true; }
 }
-// Botón ⇄ de la barrita: con periodos cortos cambia entre ver SOLO el periodo
-// actual (por defecto) y ver el rango completo.
+function saveRangeRemaining(){
+  try{
+    if(rgMirrorShowRemaining) localStorage.removeItem(RANGE_REMAINING_KEY);
+    else localStorage.setItem(RANGE_REMAINING_KEY, '0');
+  }catch(e){}
+}
+// "Ver solo el periodo actual" (con periodos cortos; si no, ver el rango completo).
 let rgMirrorView = 'periodo'; // 'periodo' | 'rango'
 function loadRangeView(){
   try{ rgMirrorView = localStorage.getItem(RANGE_VIEW_KEY) === 'rango' ? 'rango' : 'periodo'; }
@@ -3611,32 +3622,23 @@ function saveRangeView(){
     else localStorage.removeItem(RANGE_VIEW_KEY);
   }catch(e){}
 }
-function vistaHtml(){
-  return '<button type="button" class="bb-view" aria-label="Cambiar entre el periodo actual y el rango completo" title="' +
-    (rgMirrorView === 'periodo' ? 'Ver el rango completo' : 'Ver solo el periodo actual') + '">⇄</button>';
-}
-function enlazarVista(cont){
-  const b = cont.querySelector('.bb-view');
-  if(!b) return;
-  b.addEventListener('click', e=>{
-    e.stopPropagation(); // no abre la página ni alterna el texto
-    rgMirrorView = rgMirrorView === 'periodo' ? 'rango' : 'periodo';
-    saveRangeView();
-    renderRangeGoalBars();
-  });
-}
-// Ojo de la barrita: tocarlo oculta/muestra, sin abrir la página del límite.
-function ojoHtml(){
-  // Solo se pinta cuando la barrita está visible (oculta no se pinta nada arriba).
-  return '<button type="button" class="bb-eye" aria-label="Ocultar el límite">👁</button>';
-}
-function enlazarOjo(cont){
-  const ojo = cont.querySelector('.bb-eye');
-  if(!ojo) return;
-  ojo.addEventListener('click', e=>{
-    e.stopPropagation(); // el click en la barrita abre la página; el del ojo no
-    toggleRangeBarHidden();
-  });
+// Interruptores "Cómo se ve en la pantalla principal" (dentro de ✎). Guardan al instante.
+function renderRgViewSwitches(){
+  const set = (id, on)=>{
+    const b = document.getElementById(id);
+    if(!b) return;
+    b.textContent = on ? 'Sí' : 'No';
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  };
+  set('rgSwShowBar', !rangeBarHidden);
+  set('rgSwPeriodo', rgMirrorView === 'periodo');
+  set('rgSwRemaining', rgMirrorShowRemaining);
+  const rowP = document.getElementById('rgSwPeriodoRow');
+  if(rowP){
+    const hayPeriodos = rgPeriods(rangeGoal).length > 0 || rgDraftBlocks.length > 0;
+    rowP.style.display = hayPeriodos ? '' : 'none';
+  }
 }
 // Oculta: la barrita desaparece del todo de la parte de arriba (que es de lo
 // que se trata, ganar espacio). Para volver a prenderla queda el botoncito 🙈
@@ -3795,7 +3797,6 @@ function rgGoalForBlocks(){
     carrySobra: rgDraftCarrySobra, carryExceso: rgDraftCarryExceso});
 }
 // Guarda al toque (solo si el límite ya existe; si no, queda de borrador y se guarda al crearlo).
-function rgResetView(){ rgMirrorView = 'periodo'; saveRangeView(); }
 function persistRgBlocks(){
   if(!rangeGoal) return;
   const limpio = rgCleanBlocks(rgDraftBlocks, rangeGoal.from, rangeGoal.to);
@@ -3806,7 +3807,6 @@ function persistRgBlocks(){
     showToast(fuera + (fuera === 1 ? ' periodo no era válido' : ' periodos no eran válidos') + ' y se quitó');
     renderRgBlocks();
   }
-  rgResetView(); // la barrita principal vuelve a mostrar el periodo actual
   rangeGoal.carrySobra = rgDraftCarrySobra;
   rangeGoal.carryExceso = rgDraftCarryExceso;
   delete rangeGoal.carry;
@@ -3907,6 +3907,7 @@ function renderRgBlockStats(){
   const sum = document.getElementById('rgBlocksSummary');
   const hay = rgDraftBlocks.length > 0;
   if(addBtn) addBtn.textContent = hay ? '+ Agregar periodo' : '+ Dividir en periodos';
+  renderRgViewSwitches();
   if(carryBtn){
     carryBtn.style.display = hay ? '' : 'none';
     carryBtn.textContent = '↪ Lo que sobre pasa al siguiente: ' + (rgDraftCarrySobra ? 'sí' : 'no');
@@ -4015,6 +4016,7 @@ function openRangeGoalPage(){
   lockBg();
   page.scrollTop = 0;
   renderRangeGoal();
+  renderRgViewSwitches();
 }
 function closeRangeGoalPage(){
   // Dispara el 'change' de un campo a medio editar y guarda lo que se ve.
@@ -4027,14 +4029,24 @@ function closeRangeGoalPage(){
   page.style.zIndex = '';
   unlockBg();
 }
-document.getElementById('mtRangeGoalBar').addEventListener('click', ()=>{
-  if(rangeBarHidden) return; // oculta: solo responde el ojo
-  if(!rangeGoal){ openRangeGoalPage(); return; } // sin límite todavía: entra a crearlo
-  rgMirrorShowRemaining = !rgMirrorShowRemaining;
+// Tocar CUALQUIER parte de la barrita abre la pantalla de edición del límite.
+document.getElementById('mtRangeGoalBar').addEventListener('click', openRangeGoalPage);
+document.getElementById('rangeBarToggle').addEventListener('click', ()=>{ toggleRangeBarHidden(); });
+// El 🙈 (barrita oculta) también abre la pantalla de edición, donde se vuelve a prender.
+document.getElementById('rgHiddenBtn').addEventListener('click', openRangeGoalPage);
+document.getElementById('rgSwShowBar').addEventListener('click', ()=>{ toggleRangeBarHidden(); });
+document.getElementById('rgSwPeriodo').addEventListener('click', ()=>{
+  rgMirrorView = rgMirrorView === 'periodo' ? 'rango' : 'periodo';
+  saveRangeView();
   renderRangeGoalBars();
+  renderRgViewSwitches();
 });
-document.getElementById('rangeBarToggle').addEventListener('click', toggleRangeBarHidden);
-document.getElementById('rgHiddenBtn').addEventListener('click', toggleRangeBarHidden);
+document.getElementById('rgSwRemaining').addEventListener('click', ()=>{
+  rgMirrorShowRemaining = !rgMirrorShowRemaining;
+  saveRangeRemaining();
+  renderRangeGoalBars();
+  renderRgViewSwitches();
+});
 document.getElementById('rgBack').addEventListener('click', closeRangeGoalPage);
 // Al cambiar las fechas, refresca la lista de gastos del rango en vivo.
 function rgAplicarCampos(){
@@ -4075,7 +4087,6 @@ document.getElementById('rgSave').addEventListener('click', ()=>{
   rgDraftBlocks = rangeGoal.blocks.map(b=> ({to: b.to, amount: b.amount}));
   if(periodosFuera > 0) showToast(periodosFuera + (periodosFuera === 1 ? ' periodo quedó fuera' : ' periodos quedaron fuera') + ' de las nuevas fechas y se quitó');
   rgDraftExcluded = new Set(excluded);
-  rgResetView();
   saveRangeGoal();
   renderRangeGoal();
 });
@@ -5232,6 +5243,8 @@ function renderYear(){
   const page = document.getElementById('yearPage');
   if(!page || !page.classList.contains('open')) return;
   document.getElementById('yearLabel').textContent = String(yearView);
+  const yn = document.getElementById('yearNext');
+  if(yn) yn.disabled = yearView >= Math.floor(maxViewIndex() / 12);
   renderYearScope();
 
   const now = new Date();
@@ -5256,16 +5269,29 @@ function renderYear(){
   if(cur){
     const today = now.getDate();
     const curWindow = yearMonthGross(yearView, cur.month, yearScope, today);
-    const others = series.filter(s=> !s.inProgress && s.gross > 0);
+    const others = series.filter(s=> !s.inProgress && s.gross > 0).map(s=> ({year: yearView, month: s.month}));
+    // A principios de año hay pocos meses cerrados dentro del mismo año (en enero, ninguno):
+    // se completa con los últimos meses del año anterior (dic, nov, oct...) hasta tener 3.
+    let delAnterior = [];
+    for(let k = 1; others.length + delAnterior.length < 3 && k <= 12; k++){
+      const idx = yearView * 12 + cur.month - k; // k meses antes del mes en curso
+      const y = Math.floor(idx / 12), m = idx % 12;
+      if(y >= yearView) continue; // los de este mismo año ya están en `others`
+      if(yearMonthGross(y, m, yearScope) > 0) delAnterior.push({year: y, month: m});
+    }
     let html = '<div class="year-cur-title">📌 ' + yearMonthName(cur.month) + ' está en curso (día ' + today + ')</div>';
-    const avgWindow = others.length
-      ? others.reduce((s,o)=> s + yearMonthGross(yearView, o.month, yearScope, today), 0) / others.length
+    const comparar = others.concat(delAnterior);
+    const avgWindow = comparar.length
+      ? comparar.reduce((s,o)=> s + yearMonthGross(o.year, o.month, yearScope, today), 0) / comparar.length
       : 0;
+    const nota = delAnterior.length
+      ? ' (incluye ' + delAnterior.map(o=> new Date(o.year, o.month, 1).toLocaleDateString('es-PE', {month:'short'}).replace('.','')).join(', ') + ' de ' + delAnterior[0].year + ')'
+      : '';
     if(avgWindow > 0.005){
       const pct = (curWindow - avgWindow) / avgWindow * 100;
       const up = pct >= 0;
       html += '<div class="year-cur-body">En el mismo tramo (día 1–' + today + ') vas <b>S/ ' + fmt(curWindow) +
-        '</b>; los otros meses promediaron <b>S/ ' + fmt(avgWindow) + '</b> ' +
+        '</b>; los otros meses promediaron <b>S/ ' + fmt(avgWindow) + '</b>' + nota + ' ' +
         '<span class="year-cur-pct ' + (up ? 'up' : 'down') + '">' + (up ? '▲ +' : '▼ −') + Math.abs(pct).toFixed(0) + '%</span></div>';
     } else {
       html += '<div class="year-cur-body">Vas S/ ' + fmt(curWindow) + ' en lo que va del mes.</div>';
@@ -5487,7 +5513,10 @@ document.getElementById('optResumenAnio').addEventListener('click', ()=>{
 });
 document.getElementById('yearBack').addEventListener('click', closeYearPage);
 document.getElementById('yearPrev').addEventListener('click', ()=>{ yearView--; yearActiveCat = null; renderYear(); });
-document.getElementById('yearNext').addEventListener('click', ()=>{ yearView++; yearActiveCat = null; renderYear(); });
+document.getElementById('yearNext').addEventListener('click', ()=>{
+  if(yearView >= Math.floor(maxViewIndex() / 12)) return; // no más allá del último año al que se puede navegar
+  yearView++; yearActiveCat = null; renderYear();
+});
 
 /* ---------- Resumen del mes (página completa) ----------
    Responde la pregunta de "¿cuánto llevo en cada categoría y hasta cuánto
@@ -5510,10 +5539,11 @@ function msOtherGroupLimits(){
   return catGroups.filter(g=> b[g.id] > 0).map(g=> ({name: g.name, limit: b[g.id]}));
 }
 // Días del mes y cuántos van corridos (el mes en curso cuenta hasta hoy).
-function msDays(){
-  const total = new Date(msYear, msMonth + 1, 0).getDate();
+function msDays(year, month){
+  if(year === undefined){ year = msYear; month = msMonth; }
+  const total = new Date(year, month + 1, 0).getDate();
   const hoy = new Date();
-  const enCurso = (hoy.getFullYear() === msYear && hoy.getMonth() === msMonth);
+  const enCurso = (hoy.getFullYear() === year && hoy.getMonth() === month);
   return {total: total, corridos: enCurso ? hoy.getDate() : total, enCurso: enCurso};
 }
 // Una fila por categoría: las que tienen gasto este mes y las que tienen tope.
@@ -5593,12 +5623,17 @@ function msFixedThisMonth(){
   let pendientes = 0;
   const nombres = [];
   const g = msScope ? catGroups.find(x=>x.id === msScope) : null;
+  // Un mes que ya pasó no "debe" fijos: solo se marcan pagados en el mes en curso,
+  // así que al cambiar de mes (o de año) los del mes anterior quedaban como
+  // "te falta pagar" para siempre.
+  const hoy = new Date();
+  const mesPasado = msYear < hoy.getFullYear() || (msYear === hoy.getFullYear() && msMonth < hoy.getMonth());
   (typeof recurring !== 'undefined' ? recurring : []).forEach(r=>{
     if(g && g.cats.indexOf(r.category) === -1) return; // no es de este grupo
     const p = r.paid ? r.paid[mk] : null;
     if(p){
       if(typeof p === 'string') pagadosIds[p] = true; // gasto real enlazado
-    } else {
+    } else if(!mesPasado){
       pendientes += (r.amount || 0);
       nombres.push(r.name);
     }
@@ -5771,16 +5806,10 @@ function renderMsAdvice(rows){
   const limitMes = msMonthLimit();
   if(limitMes != null){
     const gasto = yearMonthGross(msYear, msMonth, msScope);
-    const sumaTopes = rows.filter(r=> r.limit != null).reduce((s,r)=> s + r.limit, 0);
     if(gasto <= limitMes && pasadas.length){
       bloques.push({clase:'info', html:
         'Ojo: aunque te hayas pasado por categoría, del tope del mes todavía te queda <b>S/ ' + fmt(limitMes - gasto) + '</b>. ' +
         'Puedes dejarlo así y recortar después, o subirle el tope a esa categoría si ya no era realista.'});
-    }
-    if(sumaTopes > limitMes + 0.005){
-      bloques.push({clase:'info', html:
-        'La suma de tus topes por categoría (<b>S/ ' + fmt(sumaTopes) + '</b>) pasa tu tope del mes (<b>S/ ' + fmt(limitMes) + '</b>) por S/ ' + fmt(sumaTopes - limitMes) + '. ' +
-        'Si cumples todos por separado igual te pasarías del mes.'});
     }
   }
 
@@ -5806,6 +5835,7 @@ function renderMonthSummary(){
   renderMsScope();
   const rows = msRows();
   renderMsTop();
+  renderMsBalance();
   renderMsCats(rows);
   renderMsAdvice(rows);
 }
@@ -5837,6 +5867,269 @@ document.getElementById('msNext').addEventListener('click', ()=>{
   msMonth++; if(msMonth > 11){ msMonth = 0; msYear++; }
   renderMonthSummary();
 });
+
+/* ---------- Cuadrar los topes con el presupuesto del mes ----------
+   El presupuesto del mes (general o de un grupo, ej. "Personal" S/ 1,800) y los
+   topes por categoría son cosas separadas: al subir el tope de una categoría
+   (Ropa 129 → 258) la suma de los topes puede pasarse del presupuesto del mes.
+   Aquí se DETECTA (aviso en el resumen del mes y un "!" en el 🗓️) y se ayuda a
+   cuadrar: subir el presupuesto del mes y/o bajar otras categorías, mirando el
+   margen real de cada una (tope − gastado − fijos que faltan) y su ritmo. */
+let lastRaisedCat = null; // {id, year, month}: la categoría a la que se le subió el tope por última vez (no se sugiere bajarla)
+
+// Por cada categoría, lo que falta pagar de gastos fijos (🔁) en ese mes; y los ids
+// de gastos ya registrados desde un fijo (para sacarlos del ritmo del día a día).
+function msFixedByCat(year, month){
+  const mk = budgetMonthKey(year, month);
+  const pagadosIds = {}, pendByCat = {};
+  (typeof recurring !== 'undefined' ? recurring : []).forEach(r=>{
+    const p = r.paid ? r.paid[mk] : null;
+    if(p){ if(typeof p === 'string') pagadosIds[p] = true; }
+    else pendByCat[r.category] = (pendByCat[r.category] || 0) + (r.amount || 0);
+  });
+  // Un mes que ya pasó no "debe" fijos: solo cuentan en el mes en curso y los futuros.
+  const hoy = new Date();
+  const pasado = year < hoy.getFullYear() || (year === hoy.getFullYear() && month < hoy.getMonth());
+  return {pagadosIds: pagadosIds, pendByCat: pasado ? {} : pendByCat};
+}
+// Revisión de un mes: una entrada por cada presupuesto (general y/o de grupo) cuyo
+// total de topes por categoría pasa el presupuesto.
+function msBalanceChecks(year, month){
+  const mk = budgetMonthKey(year, month);
+  const mb = monthBudgets[mk] || {};
+  const cb = categoryBudgets[mk] || {};
+  const out = [];
+  const sumar = (ids)=> ids.reduce((s,id)=> s + (cb[id] > 0 ? cb[id] : 0), 0);
+  if(mb.general > 0){
+    const ids = Object.keys(cb);
+    const suma = sumar(ids);
+    if(suma > mb.general + 0.005) out.push({scope: 'general', name: 'general', limit: mb.general, suma: suma, exceso: suma - mb.general});
+  }
+  catGroups.forEach(g=>{
+    if(!(mb[g.id] > 0)) return;
+    const ids = Object.keys(cb).filter(id=> g.cats.indexOf(id) !== -1);
+    const suma = sumar(ids);
+    if(suma > mb[g.id] + 0.005) out.push({scope: g.id, name: g.name, limit: mb[g.id], suma: suma, exceso: suma - mb[g.id]});
+  });
+  return out;
+}
+function renderMsBalance(){
+  const box = document.getElementById('msBalance');
+  if(!box) return;
+  const checks = msBalanceChecks(msYear, msMonth).filter(c=> !msScope ? true : c.scope === msScope);
+  if(!checks.length){ box.innerHTML = ''; return; }
+  box.innerHTML = checks.map(c=>
+    '<div class="ms-balance" data-scope="' + c.scope + '">' +
+      '<div class="ms-balance-txt">⚠️ Tus categorías' + (c.scope === 'general' ? '' : ' de ' + c.name) + ' suman <b>S/ ' + fmt(c.suma) + '</b>: ' +
+      '<b>S/ ' + fmt(c.exceso) + '</b> más que tu presupuesto' + (c.scope === 'general' ? '' : ' de ' + c.name) + ' de <b>S/ ' + fmt(c.limit) + '</b>.</div>' +
+      '<button type="button" class="cd-budget-btn ms-balance-btn">Cuadrar</button>' +
+    '</div>').join('');
+  box.querySelectorAll('.ms-balance').forEach(el=>{
+    el.querySelector('.ms-balance-btn').addEventListener('click', ()=> openCuadrar(el.getAttribute('data-scope')));
+  });
+}
+// "!" sobre el 🗓️ cuando el mes que se está viendo en la pantalla principal no cuadra.
+function renderMsAlertBadge(){
+  const b = document.getElementById('msAlertBadge');
+  if(!b) return;
+  b.style.display = msBalanceChecks(viewYear, viewMonth).length ? '' : 'none';
+}
+
+let cq = null; // estado del panel Cuadrar
+function openCuadrar(scope){
+  const year = msYear, month = msMonth;
+  const mk = budgetMonthKey(year, month);
+  const mb = monthBudgets[mk] || {};
+  const cb = categoryBudgets[mk] || {};
+  const g = scope === 'general' ? null : catGroups.find(x=>x.id === scope);
+  if(scope !== 'general' && !g) return;
+  const limit = mb[scope] > 0 ? mb[scope] : 0;
+  const d = msDays(year, month);
+  const fx = msFixedByCat(year, month);
+  const raised = (lastRaisedCat && lastRaisedCat.year === year && lastRaisedCat.month === month) ? lastRaisedCat.id : null;
+  const lista = yearMonthExpenses(year, month, g ? g.id : null);
+  const cats = Object.keys(cb).filter(id=> cb[id] > 0 && (!g || g.cats.indexOf(id) !== -1)).map(id=>{
+    const c = catById(id) || {icon:'🗂️', name:'Otros'};
+    const spentList = lista.filter(e=> e.category === id);
+    const spent = spentList.reduce((s,e)=> s + e.amount, 0);
+    const suelto = spentList.filter(e=> !fx.pagadosIds[e.id]).reduce((s,e)=> s + e.amount, 0);
+    const fijos = fx.pendByCat[id] || 0;
+    const porDia = d.corridos > 0 ? suelto / d.corridos : 0;
+    const proy = spent + (d.enCurso ? porDia * Math.max(0, d.total - d.corridos) : 0) + fijos;
+    return {id: id, icon: c.icon, name: c.name, limit: cb[id], spent: spent, fijos: fijos, proy: proy,
+            margen: Math.max(0, cb[id] - spent - fijos), raised: id === raised};
+  });
+  const suma = cats.reduce((s,c)=> s + c.limit, 0);
+  cq = {scope: scope, year: year, month: month, nombre: g ? g.name : 'general', limit: limit, suma: suma,
+        cats: cats, baja: {}, subir: 0, enCurso: d.enCurso};
+  // Se ordena por margen (la que se acaba de subir no se ofrece para bajarla).
+  cq.filas = cats.filter(c=> !c.raised).sort((a,b)=> b.margen - a.margen);
+  const page = document.getElementById('cuadrarPage');
+  page.classList.add('open');
+  page.setAttribute('aria-hidden', 'false');
+  bringToFront(page);
+  lockBg();
+  page.scrollTop = 0;
+  renderCuadrar();
+}
+function cqBajasTotal(){ return cq.cats.reduce((s,c)=> s + (cq.baja[c.id] || 0), 0); }
+// Lo que falta cuadrar con lo elegido hasta ahora (puede quedar negativo = sobra presupuesto).
+function cqFalta(){ return (cq.suma - cqBajasTotal()) - (cq.limit + cq.subir); }
+function cqSetBaja(id, v){
+  const c = cq.cats.find(x=>x.id === id);
+  if(!c) return;
+  v = Math.max(0, Math.min(isFinite(v) ? v : 0, c.margen));
+  v = Math.round(v * 100) / 100;
+  if(v > 0) cq.baja[id] = v; else delete cq.baja[id];
+}
+function cqSugerir(){
+  // Reparte SOLO lo que falta (Z = suma − bajas − presupuesto), nunca más.
+  cq.baja = {};
+  let falta = cq.suma - (cq.limit + cq.subir);
+  if(falta <= 0.005){ renderCuadrar(); return; }
+  falta = Math.round(falta * 100) / 100;
+  const filas = cq.filas.filter(c=> c.margen >= 1);
+  // Pasada 1: margen a su ritmo = tope − max(gastado + fijos, cierre proyectado) (sin ámbar).
+  // Pasada 2 (solo si no alcanza): margen duro = tope − gastado − fijos (puede quedar en ámbar).
+  const pasadas = [
+    c=> Math.min(c.margen, Math.max(0, c.limit - Math.max(c.spent + c.fijos, c.proy))),
+    c=> c.margen - (cq.baja[c.id] || 0)
+  ];
+  pasadas.forEach(capFn=>{
+    if(falta <= 0.005) return;
+    const caps = filas.map(c=> ({c: c, cap: Math.floor(capFn(c) + 0.0001)})).filter(x=> x.cap >= 1);
+    const total = caps.reduce((s,x)=> s + x.cap, 0);
+    if(total <= 0) return;
+    const quiero = Math.min(falta, total);
+    // Proporcional al margen en soles enteros; lo que sobra por redondeo va de a 1 sol
+    // a las de más margen y la última se ajusta para que la suma dé exacta.
+    caps.forEach(x=>{ x.dar = Math.min(x.cap, Math.floor(quiero * x.cap / total)); });
+    let resto = Math.round((quiero - caps.reduce((s,x)=> s + x.dar, 0)) * 100) / 100;
+    const orden = caps.slice().sort((a,b)=> b.cap - a.cap);
+    for(let guard = 0; resto > 0.004 && guard < 1000; guard++){
+      let hecho = false;
+      for(const x of orden){
+        if(resto <= 0.004) break;
+        const hueco = x.cap - x.dar;
+        if(hueco <= 0) continue;
+        const paso = Math.min(1, resto, hueco);
+        x.dar += paso; resto = Math.round((resto - paso) * 100) / 100; hecho = true;
+      }
+      if(!hecho) break;
+    }
+    caps.forEach(x=>{ cqSetBaja(x.c.id, (cq.baja[x.c.id] || 0) + x.dar); });
+    falta = Math.round((cq.suma - cqBajasTotal() - (cq.limit + cq.subir)) * 100) / 100;
+  });
+  renderCuadrar();
+}
+function renderCuadrar(){
+  const box = document.getElementById('cuadrarBody');
+  if(!box || !cq) return;
+  const mes = cap(new Date(cq.year, cq.month, 1).toLocaleDateString('es-PE', {month:'long', year:'numeric'}));
+  const falta = cqFalta();
+  const justo = Math.max(0, cq.suma - cqBajasTotal() - cq.limit); // lo que haría falta subir si no se sube nada
+  const ced = (n)=> Math.ceil(n / 50) * 50;
+  const subir50 = ced(cq.limit + justo) - cq.limit, subir100 = Math.ceil((cq.limit + justo) / 100) * 100 - cq.limit;
+  const opciones = [];
+  if(justo > 0.005){
+    opciones.push({v: Math.round(justo * 100) / 100, t: '+S/ ' + fmt(justo) + ' (lo justo)'});
+    if(subir50 > justo + 0.005) opciones.push({v: subir50, t: '+S/ ' + fmt(subir50) + ' (a 50)'});
+    if(subir100 > justo + 0.005 && subir100 !== subir50) opciones.push({v: subir100, t: '+S/ ' + fmt(subir100) + ' (a 100)'});
+  }
+  let html =
+    '<div class="rec-hint">' + mes + ' · presupuesto ' + (cq.scope === 'general' ? 'general' : 'de ' + cq.nombre) + ' de S/ ' + fmt(cq.limit) +
+    '. Tus categorías suman S/ ' + fmt(cq.suma) + '. Solo cambia ese mes.</div>' +
+    '<div class="cq-counter ' + (falta > 0.005 ? 'bad' : 'ok') + '" id="cqCounter">' +
+      (falta > 0.005 ? 'Te falta cuadrar S/ ' + fmt(falta) : (falta < -0.005 ? '✅ Cuadra (te sobran S/ ' + fmt(-falta) + ' de presupuesto)' : '✅ Cuadra justo')) + '</div>' +
+    '<div class="cd-color-title cd-budget-title">Subir el presupuesto del mes</div>' +
+    '<div class="cq-quick">' + opciones.map(o=>
+      '<button type="button" class="pref-toggle cq-up' + (Math.abs(cq.subir - o.v) < 0.005 ? ' on' : '') + '" data-v="' + o.v + '">' + o.t + '</button>').join('') +
+      '<button type="button" class="pref-toggle cq-up0' + (cq.subir === 0 ? ' on' : '') + '" data-v="0">No subir</button></div>' +
+    '<div class="cq-free"><span>Otro monto: +S/</span><input type="number" id="cqSubirInp" inputmode="decimal" step="1" min="0" placeholder="0" value="' + (cq.subir > 0 ? cq.subir : '') + '"></div>' +
+    '<div class="rg-exp-hint">Quedaría en S/ ' + fmt(cq.limit + cq.subir) + '.</div>' +
+    '<div class="cq-title-row"><div class="cd-color-title cd-budget-title">Bajar otras categorías</div>' +
+    '<button type="button" class="cd-budget-btn" id="cqSugerir">Sugerirme</button></div>' +
+    '<div class="cq-cats">' + (cq.filas.length ? cq.filas.map(c=>{
+      const baja = cq.baja[c.id] || 0, nuevo = c.limit - baja;
+      const corta = baja > 0 && nuevo < c.proy - 0.005;
+      return '<div class="cq-cat' + (corta ? ' warn' : '') + '" data-id="' + c.id + '">' +
+        '<div class="cq-cat-head"><span>' + c.icon + ' <b>' + c.name + '</b></span><span class="cq-margen">margen S/ ' + fmt(c.margen) + '</span></div>' +
+        '<div class="cq-cat-ctl">' +
+          '<span class="cq-new">S/ ' + fmt(c.limit) + ' → <b>S/ ' + fmt(nuevo) + '</b></span>' +
+          '<input type="number" class="cq-inp" inputmode="decimal" step="1" min="0" placeholder="bajar" value="' + (baja > 0 ? baja : '') + '"' + (c.margen < 0.005 ? ' disabled' : '') + '>' +
+        '</div>' +
+        '<div class="cq-cat-btns">' +
+          '<button type="button" class="pref-toggle cq-b" data-n="10"' + (c.margen < 0.005 ? ' disabled' : '') + '>−10</button>' +
+          '<button type="button" class="pref-toggle cq-b" data-n="50"' + (c.margen < 0.005 ? ' disabled' : '') + '>−50</button>' +
+          '<button type="button" class="pref-toggle cq-b" data-n="all"' + (c.margen < 0.005 ? ' disabled' : '') + '>todo el margen</button>' +
+          '<button type="button" class="pref-toggle cq-b" data-n="0"' + (baja > 0 ? '' : ' disabled') + '>quitar</button>' +
+        '</div>' +
+        '<div class="cq-ctx">Llevas S/ ' + fmt(c.spent) + ' de S/ ' + fmt(c.limit) +
+          (c.fijos > 0 ? ' (+S/ ' + fmt(c.fijos) + ' de fijos que faltan)' : '') +
+          (cq.enCurso ? '; con tu ritmo cerrarías en S/ ' + fmt(c.proy) : '; cerró en S/ ' + fmt(c.proy)) + '.' +
+          (corta ? ' <span class="cq-warn">ojo: a este ritmo te faltaría</span>' : '') + '</div>' +
+      '</div>';
+    }).join('') : '<div class="empty">No hay otras categorías con tope en este presupuesto.</div>') + '</div>' +
+    '<div class="cq-actions"><button type="button" class="cd-budget-btn" id="cqApply">Aplicar</button>' +
+    '<button type="button" class="cd-budget-btn cd-budget-clear" id="cqCancel">Cancelar</button></div>';
+  // Se conserva el foco/valor de un campo al repintar sería molesto: los campos repintan solo en "change".
+  box.innerHTML = html;
+  box.querySelectorAll('.cq-up, .cq-up0').forEach(b=> b.addEventListener('click', ()=>{
+    cq.subir = parseFloat(b.getAttribute('data-v')) || 0; renderCuadrar();
+  }));
+  document.getElementById('cqSubirInp').addEventListener('change', e=>{
+    const v = parseFloat(e.target.value); cq.subir = v > 0 ? Math.round(v * 100) / 100 : 0; renderCuadrar();
+  });
+  document.getElementById('cqSugerir').addEventListener('click', cqSugerir);
+  box.querySelectorAll('.cq-cat').forEach(row=>{
+    const id = row.getAttribute('data-id');
+    const c = cq.cats.find(x=>x.id === id);
+    row.querySelector('.cq-inp').addEventListener('change', e=>{ cqSetBaja(id, parseFloat(e.target.value)); renderCuadrar(); });
+    row.querySelectorAll('.cq-b').forEach(b=> b.addEventListener('click', ()=>{
+      const n = b.getAttribute('data-n');
+      if(n === 'all') cqSetBaja(id, c.margen);
+      else if(n === '0') cqSetBaja(id, 0);
+      else cqSetBaja(id, (cq.baja[id] || 0) + parseFloat(n));
+      renderCuadrar();
+    }));
+  });
+  document.getElementById('cqApply').addEventListener('click', cqAplicar);
+  document.getElementById('cqCancel').addEventListener('click', closeCuadrar);
+}
+function cqAplicar(){
+  if(!cq) return;
+  const falta = cqFalta();
+  if(falta > 0.005 && !window.confirm('Todavía te faltan S/ ' + fmt(falta) + ' por cuadrar. ¿Aplicar de todos modos?')) return;
+  const mk = budgetMonthKey(cq.year, cq.month);
+  if(cq.subir > 0){
+    if(!monthBudgets[mk]) monthBudgets[mk] = {};
+    monthBudgets[mk][cq.scope] = Math.round((cq.limit + cq.subir) * 100) / 100;
+  }
+  const hayBajas = Object.keys(cq.baja).length > 0;
+  if(hayBajas){
+    if(!categoryBudgets[mk]) categoryBudgets[mk] = {};
+    Object.keys(cq.baja).forEach(id=>{
+      categoryBudgets[mk][id] = Math.max(0, Math.round((categoryBudgets[mk][id] - cq.baja[id]) * 100) / 100);
+    });
+  }
+  // Se guardan igual que cuando se editan a mano (cada uno manda su syncContext).
+  if(cq.subir > 0) saveMonthBudgets();
+  if(hayBajas) saveCategoryBudgets();
+  lastRaisedCat = null;
+  closeCuadrar();
+  renderAll();
+  renderMonthSummary();
+  showToast('Presupuestos de ' + cap(new Date(cq.year, cq.month, 1).toLocaleDateString('es-PE', {month:'long'})) + ' cuadrados');
+}
+function closeCuadrar(){
+  const page = document.getElementById('cuadrarPage');
+  page.classList.remove('open');
+  page.setAttribute('aria-hidden', 'true');
+  page.style.zIndex = '';
+  unlockBg();
+  cq = null;
+}
+document.getElementById('cuadrarBack').addEventListener('click', closeCuadrar);
 
 /* ---------- Página de Cashback ---------- */
 let cbEditingId = null;
@@ -6096,6 +6389,7 @@ loadAvoidableExceptions();
 loadRangeGoal();
 loadRangeBarHidden();
 loadRangeView();
+loadRangeRemaining();
 renderRangeBarToggle();
 loadShowCatCompare();
 document.getElementById('mtCompareToggleBtn').classList.toggle('active', showCatCompare);

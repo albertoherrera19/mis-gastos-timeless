@@ -30,7 +30,7 @@
       <div class="header-btns">
         <div class="gear-btn" id="recurringBtn" title="Gastos fijos y recurrentes">🔁<span class="rec-alert-badge" id="recAlertBadge" style="display:none">!</span></div>
         <span class="hdr-menu-wrap">
-          <div class="gear-btn" id="yearBtn" title="Resúmenes">🗓️</div>
+          <div class="gear-btn" id="yearBtn" title="Resúmenes">🗓️<span class="rec-alert-badge" id="msAlertBadge" style="display:none">!</span></div>
           <div class="feed-sort-menu hdr-menu" id="resumenMenu">
             <div class="fs-opt" id="optResumenMes">📆 Resumen del mes</div>
             <div class="fs-opt" id="optResumenAnio">🗓️ Resumen del año</div>
@@ -59,10 +59,10 @@
     <div class="mt-cb-row">
       <div class="mt-cashback" id="mtCashback" style="display:none"></div>
       <div class="rg-hidden-slot" id="rgHiddenSlot" style="display:none">
-        <button type="button" class="rg-hidden-btn" id="rgHiddenBtn" title="Mostrar el límite por rango de fechas" aria-label="Mostrar el límite por rango de fechas">🙈</button>
+        <button type="button" class="rg-hidden-btn" id="rgHiddenBtn" title="Límite por rango de fechas (oculto): toca para editarlo y volver a mostrarlo" aria-label="Límite por rango de fechas oculto: abrir su edición">🙈</button>
       </div>
     </div>
-    <div class="cd-budget-bar mt-range-bar" id="mtRangeGoalBar" style="display:none" title="Ir a tu límite por rango de fechas"></div>
+    <div class="cd-budget-bar mt-range-bar" id="mtRangeGoalBar" style="display:none" title="Editar tu límite por rango de fechas"></div>
     <div class="mt-budget-panel" id="mtBudgetPanel">
       <div class="cd-color-title cd-budget-title" id="mtBudgetTitle">Presupuesto general (opcional)</div>
       <div class="cd-budget-input-wrap">
@@ -95,7 +95,7 @@
     <button class="pref-toggle" id="rangeBarToggle" type="button"></button>
   </div>
   <div class="backup-hint">
-    <div class="backup-hint-row">Si lo ocultas, la barrita deja de ocupar espacio en la pantalla principal y queda solo un botoncito 🙈 para volver a mostrarla (también puedes usar el ojo de la propia barrita).</div>
+    <div class="backup-hint-row">Si lo ocultas, la barrita deja de ocupar espacio en la pantalla principal y queda solo un botoncito 🙈 para volver a mostrarla (también lo puedes cambiar dentro de la pantalla del límite, tocando la barrita).</div>
   </div>
   <div class="title backup-title">Conexión con el dashboard</div>
   <div class="sync-estado" id="syncEstado">Toca "Probar conexión" para ver si tus gastos están llegando.</div>
@@ -536,12 +536,22 @@
       <div class="group-tag-opts" id="msScopeOpts"></div>
     </div>
     <div class="ms-top" id="msTop"></div>
+    <div class="ms-balance-box" id="msBalance"></div>
     <div class="sim-graph-title">Cuánto llevas por categoría</div>
     <div class="ms-hint">Barra llena = tope del mes. A la derecha, cuánto te queda por gastar (o cuánto te pasaste).</div>
     <div class="ms-cats" id="msCats"></div>
     <div class="sim-graph-title">Cómo cuadrar el mes</div>
     <div class="ms-advice" id="msAdvice"></div>
   </div>
+</div>
+
+<!-- Cuadrar los topes por categoría con el presupuesto del mes -->
+<div class="cat-detail-page recurring-page" id="cuadrarPage" aria-hidden="true" role="dialog">
+  <div class="cd-topbar">
+    <button class="cd-back" id="cuadrarBack" aria-label="Volver">←</button>
+    <div class="cd-title"><span class="edit-title">Cuadrar presupuesto</span></div>
+  </div>
+  <div class="edit-card" id="cuadrarBody"></div>
 </div>
 
 <!-- Límite por rango de fechas (página completa, se abre con el lápiz de la barrita) -->
@@ -565,6 +575,22 @@
       <input type="number" id="rgAmount" placeholder="0.00" inputmode="decimal" step="0.01">
       <button class="cd-budget-btn" id="rgSave" type="button">Guardar</button>
       <button class="cd-budget-btn cd-budget-clear" id="rgClear" type="button">Quitar</button>
+    </div>
+    <div class="rg-view-block" id="rgViewBlock">
+      <div class="cd-color-title cd-budget-title">Cómo se ve en la pantalla principal</div>
+      <div class="rg-exp-hint">Se guardan al instante. La barrita de la pantalla principal solo abre esta pantalla al tocarla.</div>
+      <div class="pref-row rg-view-row">
+        <span class="pref-label">Mostrar la barrita en la pantalla principal</span>
+        <button type="button" class="pref-toggle" id="rgSwShowBar" aria-pressed="false"></button>
+      </div>
+      <div class="pref-row rg-view-row" id="rgSwPeriodoRow" style="display:none">
+        <span class="pref-label">Ver solo el periodo actual</span>
+        <button type="button" class="pref-toggle" id="rgSwPeriodo" aria-pressed="false"></button>
+      </div>
+      <div class="pref-row rg-view-row">
+        <span class="pref-label">Mostrar cuánto me queda</span>
+        <button type="button" class="pref-toggle" id="rgSwRemaining" aria-pressed="false"></button>
+      </div>
     </div>
     <div class="rg-blocks-block" id="rgBlocksBlock" style="display:none">
       <div class="cd-color-title cd-budget-title">Periodos cortos (opcional)</div>
