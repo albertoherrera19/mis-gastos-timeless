@@ -2163,3 +2163,10 @@ body.cd-open{
 .cv-src .cq-cat-head{flex-direction:column;gap:2px;margin-bottom:4px;}
 .cv-src .cq-cat-head > span:first-child{white-space:nowrap;}
 .undo-toast{width:max-content;}
+
+/* Barrita del límite: el texto corre a lo ancho hasta los botones y el
+   "Superado / %" va en su propia línea, justo encima de la barra. */
+.mt-range-bar .bb-label:has(.bb-left){flex-wrap:wrap;}
+.mt-range-bar .bb-left{flex:1 1 0;line-height:1.45;}
+.mt-range-bar .bb-left ~ .bb-btns{order:2;}
+.mt-range-bar .bb-left ~ .bb-status{order:3;flex:0 0 100%;margin:6px 0 0;}
