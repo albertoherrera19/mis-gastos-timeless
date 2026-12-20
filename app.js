@@ -3763,7 +3763,18 @@ function renderRgExpList(){
   const excludedCount = list.filter(e=> rgDraftExcluded.has(e.id)).length;
   const subtotal = '<div class="rg-exp-subtotal">Cuentan: <b>S/ ' + fmt(included) + '</b>' +
     (excludedCount > 0 ? ' <span class="rg-exp-excnt">(' + excludedCount + ' marcados fuera)</span>' : '') + '</div>';
-  listEl.innerHTML = rows + subtotal;
+  // "Empezar en cero": deja fuera de una vez todo lo que ya está anotado (p. ej.
+  // lo de hoy que ya entraba en el límite anterior). Lo nuevo sí suma.
+  const todosFuera = excludedCount === list.length;
+  const botonCero = '<button type="button" class="cd-budget-btn rg-zero-btn">' +
+    (todosFuera ? 'Volver a contar todo' : 'Empezar en S/ 0: no contar lo ya anotado') + '</button>';
+  listEl.innerHTML = botonCero + rows + subtotal;
+  listEl.querySelector('.rg-zero-btn').addEventListener('click', ()=>{
+    list.forEach(e=>{ if(todosFuera) rgDraftExcluded.delete(e.id); else rgDraftExcluded.add(e.id); });
+    persistRgExcluded();
+    renderRgExpList();
+    renderRgBlockStats();
+  });
   listEl.querySelectorAll('.rg-exp-check').forEach(chk=>{
     chk.addEventListener('change', ()=>{
       const id = chk.getAttribute('data-id');

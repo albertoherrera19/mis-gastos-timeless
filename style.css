@@ -2170,3 +2170,5 @@ body.cd-open{
 .mt-range-bar .bb-left{flex:1 1 0;line-height:1.45;}
 .mt-range-bar .bb-left ~ .bb-btns{order:2;}
 .mt-range-bar .bb-left ~ .bb-status{order:3;flex:0 0 100%;margin:6px 0 0;}
+
+.rg-zero-btn{width:100%;margin-bottom:8px;}
