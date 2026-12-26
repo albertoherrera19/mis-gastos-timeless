@@ -4952,7 +4952,7 @@ function renderRecCatGrid(){
     const btn = document.createElement('div');
     btn.className = 'cat-btn' + (recSelCat === cat.id ? ' selected' : '');
     btn.innerHTML = '<span class="icon">' + cat.icon + '</span>' + cat.name;
-    btn.onclick = ()=>{ recSelCat = cat.id; renderRecCatGrid(); autoSaveRecItem(); };
+    btn.onclick = ()=>{ recSelCat = cat.id; renderRecCatGrid(); autoSaveRecItem(); updateRecDoneBtn(); };
     grid.appendChild(btn);
   });
 }
@@ -4967,9 +4967,18 @@ function openRecForm(id){
   document.getElementById('recDayTo').value = (r && r.dayTo != null) ? r.dayTo : '';
   recSelCat = r ? r.category : null;
   renderRecCatGrid();
+  updateRecDoneBtn();
   document.getElementById('recDeleteBtn').style.display = r ? '' : 'none';
   document.getElementById('recListWrap').style.display = 'none';
   document.getElementById('recFormWrap').style.display = '';
+}
+
+// "Listo" en azul cuando ya se puede guardar; si falta nombre o categoría, sale "Cancelar" en gris.
+function updateRecDoneBtn(){
+  const btn = document.getElementById('recCancelBtn');
+  const ready = !!(document.getElementById('recName').value.trim() && recSelCat);
+  btn.className = ready ? 'save-btn rec-done-btn' : 'group-delete-btn';
+  btn.textContent = ready ? 'Listo' : 'Cancelar';
 }
 
 // Guarda automáticamente en cuanto nombre y categoría son válidos (el monto es opcional)
@@ -5226,6 +5235,7 @@ document.getElementById('recurringBtn').addEventListener('click', openRecurringP
 document.getElementById('recBack').addEventListener('click', closeRecurringPage);
 document.getElementById('recurringAddBtn').addEventListener('click', ()=> openRecForm(null));
 document.getElementById('recDeleteBtn').addEventListener('click', deleteRecItem);
+document.getElementById('recName').addEventListener('input', updateRecDoneBtn);
 document.getElementById('recCancelBtn').addEventListener('click', ()=>{ autoSaveRecItem(); showRecList(); renderRecurringList(); });
 ['recName','recAmount','recDayFrom','recDayTo'].forEach(fid=>{
   document.getElementById(fid).addEventListener('change', autoSaveRecItem);
