@@ -4862,6 +4862,8 @@ function isRecurringDue(r, now){
   if(r.dayFrom == null) return false;
   const d = now.getDate();
   const from = r.dayFrom;
+  // Monto variable (sin monto): sigue avisando desde su día hasta fin de mes, hasta que lo registres.
+  if(!(r.amount > 0)) return d >= from || d === new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const to = (r.dayTo != null) ? r.dayTo : r.dayFrom;
   return d >= from && d <= to;
 }
@@ -4927,7 +4929,7 @@ function renderRecurringList(){
       : ('día ' + r.dayFrom);
     return '<div class="rec-item" data-id="' + r.id + '">' +
              '<div class="rec-info"><div class="rec-name">' + cat.icon + ' ' + r.name + (due ? ' <span class="rec-due-flag" title="Pendiente de pago">⚠️</span>' : '') + '</div>' +
-               '<div class="rec-meta">S/ ' + fmt(r.amount) + ' · ' + dayLbl + ' · ' + cat.name + '</div></div>' +
+               '<div class="rec-meta">' + (r.amount > 0 ? 'S/ ' + fmt(r.amount) : 'monto variable') + ' · ' + dayLbl + ' · ' + cat.name + '</div></div>' +
              '<div class="rec-actions">' +
                '<span class="rec-edit" data-id="' + r.id + '" title="Editar">✏️</span>' +
                '<button class="rec-toggle' + (paid ? ' paid' : '') + '" data-id="' + r.id + '" type="button">' + (paid ? '✓ Pagado' : 'Pendiente') + '</button>' +
@@ -4960,7 +4962,7 @@ function openRecForm(id){
   const r = id ? recurring.find(x=>x.id === id) : null;
   document.getElementById('recTitle').textContent = r ? 'Editar recurrente' : 'Nuevo recurrente';
   document.getElementById('recName').value = r ? r.name : '';
-  document.getElementById('recAmount').value = r ? r.amount : '';
+  document.getElementById('recAmount').value = (r && r.amount > 0) ? r.amount : '';
   document.getElementById('recDayFrom').value = (r && r.dayFrom != null) ? r.dayFrom : '';
   document.getElementById('recDayTo').value = (r && r.dayTo != null) ? r.dayTo : '';
   recSelCat = r ? r.category : null;
@@ -4970,20 +4972,21 @@ function openRecForm(id){
   document.getElementById('recFormWrap').style.display = '';
 }
 
-// Guarda automáticamente en cuanto nombre, monto y categoría son válidos
+// Guarda automáticamente en cuanto nombre y categoría son válidos (el monto es opcional)
 // (no hay botón "Guardar"). Si aún falta algo, no hace nada ni avisa,
 // para no interrumpir mientras el usuario sigue llenando el formulario.
 function autoSaveRecItem(){
   if(document.getElementById('recFormWrap').style.display === 'none') return;
   const name = document.getElementById('recName').value.trim();
-  const amount = parseFloat(document.getElementById('recAmount').value);
+  // Sin monto = 0: el monto cambia cada vez y se pone al registrar el pago.
+  const amount = Math.max(0, parseFloat(document.getElementById('recAmount').value) || 0);
   let dayFrom = parseInt(document.getElementById('recDayFrom').value, 10);
   let dayTo = parseInt(document.getElementById('recDayTo').value, 10);
   dayFrom = (dayFrom >= 1 && dayFrom <= 31) ? dayFrom : null;
   dayTo = (dayTo >= 1 && dayTo <= 31) ? dayTo : null;
   if(dayFrom == null){ dayTo = null; }
   else if(dayTo != null && dayTo < dayFrom){ const t = dayFrom; dayFrom = dayTo; dayTo = t; }
-  if(!name || !(amount > 0) || !recSelCat) return;
+  if(!name || !recSelCat) return;
   if(recEditingId){
     const r = recurring.find(x=>x.id === recEditingId);
     if(r){ r.name = name; r.amount = amount; r.dayFrom = dayFrom; r.dayTo = dayTo; r.category = recSelCat; }
@@ -5023,6 +5026,19 @@ function toggleRecurringPaid(id){
       }
     }
     renderRecurringList();
+  } else if(!(r.amount > 0)){
+    // Monto variable: llevar a "Agregar gasto" para escribir lo que cobraron esta vez.
+    // Queda como pagado recién al guardar el gasto.
+    pendingRecId = id;
+    pendingReminderId = null;
+    closeRecurringPage();
+    selectedCat = r.category;
+    document.getElementById('noteInput').value = r.name;
+    renderCats();
+    validateForm();
+    showRemPendingBanner(r.name);
+    window.scrollTo({top:0, behavior:'smooth'});
+    document.getElementById('amountInput').focus();
   } else {
     // Marcar pagado; ofrecer registrarlo como gasto real.
     const cat = catById(r.category) || {name:'Otros'};
@@ -5067,6 +5083,7 @@ let reminders = [];            // [{id, name, category, done:{'YYYY-MM': expense
 let remEditingId = null;
 let remSelCat = null;
 let pendingReminderId = null;  // recordatorio que se está registrando como gasto ahora
+let pendingRecId = null;       // gasto fijo sin monto que se está registrando ahora
 
 function loadReminders(){
   try{ reminders = JSON.parse(localStorage.getItem(REMINDERS_KEY)) || []; }
@@ -5167,6 +5184,7 @@ function hideRemPendingBanner(){
 }
 document.getElementById('remPendingCancel').addEventListener('click', ()=>{
   pendingReminderId = null;
+  pendingRecId = null;
   hideRemPendingBanner();
 });
 
@@ -5192,6 +5210,7 @@ function toggleReminderDone(id){
     // Monto variable: llevar al formulario de "Agregar gasto" con la categoría
     // ya puesta, para que el usuario escriba el monto real de esta vez.
     pendingReminderId = id;
+    pendingRecId = null;
     closeRecurringPage();
     selectedCat = r.category;
     document.getElementById('noteInput').value = r.name;
@@ -6654,6 +6673,13 @@ document.getElementById('saveBtn').addEventListener('click', ()=>{
     const r = reminders.find(x=>x.id === pendingReminderId);
     if(r){ r.done[monthKey(new Date())] = gasto.id; saveReminders(); }
     pendingReminderId = null;
+    hideRemPendingBanner();
+  }
+
+  if(pendingRecId){
+    const r = recurring.find(x=>x.id === pendingRecId);
+    if(r){ r.paid[monthKey(new Date())] = gasto.id; saveRecurring(); renderRecAlertBadge(); }
+    pendingRecId = null;
     hideRemPendingBanner();
   }
 
