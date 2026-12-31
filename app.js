@@ -3616,6 +3616,11 @@ function renderRangeGoalBars(){
             ? '💵 ' + cuando + ': te quedan S/ ' + fmt(periodoAct.resto) + ' de S/ ' + fmt(periodoAct.permitido) + antTxt
             : '⚠️ ' + cuando + ': te pasaste S/ ' + fmt(Math.abs(periodoAct.resto)) + ' (límite S/ ' + fmt(periodoAct.permitido) + ')' + antTxt;
         }
+      } else if(rgMirrorShowRemaining && diasQuedan === 0){
+        // Rango ya vencido: decir que terminó, para que no parezca plata todavía disponible.
+        izq = resto >= 0
+          ? '🏁 Terminó el ' + toLbl + ': te sobraron S/ ' + fmt(resto) + ' de S/ ' + fmt(rangeGoal.amount)
+          : '🏁 Terminó el ' + toLbl + ': te pasaste S/ ' + fmt(Math.abs(resto)) + ' (límite S/ ' + fmt(rangeGoal.amount) + ')';
       } else if(rgMirrorShowRemaining){
         izq = resto >= 0
           ? '💵 Te quedan S/ ' + fmt(resto) + (diasQuedan > 0 ? ' · S/ ' + fmt(resto / diasQuedan) + '/día' : '')
