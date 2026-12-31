@@ -1906,17 +1906,57 @@ function renderMtCompare(){
   }
 }
 
-// Tope para navegar meses hacia ADELANTE (para presupuestar por adelantado): hasta
-// diciembre del año en curso o, si falta poco para que acabe el año, hasta 2 meses
-// después del mes de hoy (en diciembre se puede llegar a enero y febrero del año
-// siguiente, sin trabarse en diciembre). Se calcula con índice año*12+mes.
+// Tope para navegar meses hacia ADELANTE (presupuestar o anotar por adelantado): hasta
+// diciembre del año en curso y siempre al menos 3 meses después del mes de hoy (en
+// diciembre se llega a marzo del año siguiente). Se calcula con índice año*12+mes.
 function maxViewIndex(){
   const now = new Date();
-  return Math.max(now.getFullYear() * 12 + 11, now.getFullYear() * 12 + now.getMonth() + 2);
+  return Math.max(now.getFullYear() * 12 + 11, now.getFullYear() * 12 + now.getMonth() + 3);
 }
 function isMaxViewMonth(year, month){
   return year * 12 + month >= maxViewIndex();
 }
+
+// Última fecha que se puede elegir para un gasto: fin del último mes navegable.
+function maxExpenseDate(){
+  const i = maxViewIndex();
+  return dateStrLocal(new Date(Math.floor(i / 12), (i % 12) + 1, 0));
+}
+// Viendo un mes futuro, el formulario pone solo su día 1: así el gasto cae en ese mes
+// y no en el de hoy. Si la persona eligió una fecha a mano, se respeta.
+function syncDateWithViewedMonth(){
+  const di = document.getElementById('dateInput');
+  if(!di) return;
+  di.max = maxExpenseDate();
+  const now = new Date();
+  const future = viewYear * 12 + viewMonth > now.getFullYear() * 12 + now.getMonth();
+  if(future && (!di.value || di.dataset.auto)){
+    di.value = dateStrLocal(new Date(viewYear, viewMonth, 1));
+    di.dataset.auto = '1';
+  } else if(!future){
+    clearAutoDate();
+  }
+}
+function clearAutoDate(){
+  const di = document.getElementById('dateInput');
+  if(di && di.dataset.auto){ di.value = ''; delete di.dataset.auto; }
+}
+['input','change'].forEach(ev=> document.getElementById('dateInput').addEventListener(ev, e=>{ delete e.target.dataset.auto; }));
+
+// Si la app quedó abierta y cambió el mes (o el año), la pantalla pasa sola al mes nuevo.
+let todayMonthSeen = new Date().getFullYear() * 12 + new Date().getMonth();
+function followNewMonth(){
+  const now = new Date();
+  const idx = now.getFullYear() * 12 + now.getMonth();
+  if(idx === todayMonthSeen) return;
+  const wasOnCurrent = viewYear * 12 + viewMonth === todayMonthSeen;
+  todayMonthSeen = idx;
+  if(wasOnCurrent){ viewYear = now.getFullYear(); viewMonth = now.getMonth(); }
+  renderAll();
+  renderRecAlertBadge();
+}
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'visible') followNewMonth(); });
+window.addEventListener('pageshow', followNewMonth);
 
 // Etiqueta y flechas de navegación de mes, al costado de "Mis gastos".
 function renderMonthSwitch(){
@@ -1927,6 +1967,7 @@ function renderMonthSwitch(){
   full = full.charAt(0).toUpperCase() + full.slice(1);
   label.textContent = full;
   nextBtn.disabled = isMaxViewMonth(viewYear, viewMonth);
+  syncDateWithViewedMonth();
 }
 
 document.getElementById('monthPrevBtn').addEventListener('click', ()=>{
@@ -4399,6 +4440,7 @@ function monthlySeries(){
   const now = new Date();
   const totals = {};
   let earliest = new Date(now.getFullYear(), now.getMonth(), 1);
+  let latest = now; // o el último mes futuro con gastos
 
   expenses.forEach(e=>{
     const d = new Date(e.date);
@@ -4406,13 +4448,14 @@ function monthlySeries(){
     if(!isStockMovement(e)) totals[k] = (totals[k]||0) + e.amount;
     const first = new Date(d.getFullYear(), d.getMonth(), 1);
     if(first < earliest) earliest = first;
+    if(first > latest) latest = first;
   });
 
   const series = [];
   const cur = new Date(earliest);
   const selectedKey = monthKey(new Date(viewYear, viewMonth, 1)); // mes que se está viendo (resaltado)
   let guard = 0;
-  while(cur <= now && guard < 240){
+  while(cur <= latest && guard < 240){
     const k = monthKey(cur);
     const label = cur.toLocaleDateString('es-PE', {month:'short'}).replace('.','');
     let full = cur.toLocaleDateString('es-PE', {month:'long', year:'numeric'});
@@ -4784,7 +4827,7 @@ function openEditExpense(id){
   const localISO = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0,10);
   const di = document.getElementById('editDate');
   di.value = localISO;
-  di.max = new Date().toISOString().slice(0,10);
+  di.max = maxExpenseDate();
   editSelectedGroups = expenseGroupIds(e);
   editSelectedStockOnly = isStockMovement(e) ? 'product' : 'other';
   lastEditNoteHintCat = editSelectedCat; // evita que updateEditCatNoteHint pise el valor real con el default
@@ -5040,6 +5083,7 @@ function toggleRecurringPaid(id){
     // Queda como pagado recién al guardar el gasto.
     pendingRecId = id;
     pendingReminderId = null;
+    clearAutoDate();
     closeRecurringPage();
     selectedCat = r.category;
     document.getElementById('noteInput').value = r.name;
@@ -5220,6 +5264,7 @@ function toggleReminderDone(id){
     // ya puesta, para que el usuario escriba el monto real de esta vez.
     pendingReminderId = id;
     pendingRecId = null;
+    clearAutoDate();
     closeRecurringPage();
     selectedCat = r.category;
     document.getElementById('noteInput').value = r.name;
@@ -6704,12 +6749,6 @@ document.getElementById('saveBtn').addEventListener('click', ()=>{
   validateForm();
   renderAll();
 });
-
-// Evita elegir fechas futuras.
-(function(){
-  const di = document.getElementById('dateInput');
-  if(di) di.max = new Date().toISOString().slice(0,10);
-})();
 
 let savedTheme = 'azul';
 try{ savedTheme = localStorage.getItem(THEME_KEY) || 'azul'; }catch(e){ savedTheme = 'azul'; }
